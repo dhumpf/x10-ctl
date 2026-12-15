@@ -689,7 +689,13 @@ func (h *haBridge) setPaused(v bool) {
 	h.mu.Unlock()
 }
 
+// A run that ended elsewhere (app stop, finished) leaves the robot docked; the
+// remembered pause is stale then and a resume would do nothing.
 func (h *haBridge) wasPaused() bool {
+	if st, ok := h.srv.local.WorkStatus(); ok && st == "docked" {
+		h.setPaused(false)
+		return false
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.paused

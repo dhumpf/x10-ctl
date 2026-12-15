@@ -85,7 +85,7 @@ func readSchedules() ([]Schedule, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []Schedule
+	out := []Schedule{} // [] not null: the page reads .length
 	for _, e := range entries {
 		if e.IsDir() || !scheduleSlotFile.MatchString(e.Name()) {
 			continue
@@ -173,7 +173,10 @@ func (s *server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	out := map[string]any{"ok": true, "schedules": sch}
+	out := map[string]any{"ok": true, "schedules": sch,
+		// labels for the new-schedule form; index is the wire value
+		"names": map[string]any{"clean_type": typeNames, "fan": suctionNames, "mop_water": mopNames},
+	}
 	if strays, err := strayScheduleFiles(); err == nil && len(strays) > 0 {
 		out["strays"] = strays
 		out["warning"] = fmt.Sprintf(

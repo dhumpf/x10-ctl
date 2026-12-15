@@ -256,7 +256,8 @@ func Run() {
 		haSkip     = flag.Bool("ha-insecure", false, "ha: skip broker certificate verification")
 		haPlain    = flag.Bool("ha-plain", false, "ha: speak MQTT without TLS")
 		haUser     = flag.String("ha-user", "", "ha: broker username, if it wants one")
-		haPass     = flag.String("ha-pass", "", "ha: broker password")
+		haPass     = flag.String("ha-pass", "", "ha: broker password (shows in ps, prefer -ha-pass-file)")
+		haPassFile = flag.String("ha-pass-file", "", "ha: file holding the broker password")
 		haEvery    = flag.Duration("ha-interval", 10*time.Second, "ha: how often to look for changed state")
 
 		// The robot's own cloud, served on the robot. Off unless asked for: it
@@ -267,6 +268,11 @@ func Run() {
 		apiBroker = flag.String("api-broker", "127.0.0.1:8883", "api: broker host:port to advertise in get_mqtt_info")
 		apiCA     = flag.String("api-ca", "", "api: certificate handed over as the broker CA (default: --mqtt-cert)")
 	)
+	for _, e := range extensions {
+		if e.flags != nil {
+			e.flags()
+		}
+	}
 	flag.Parse()
 
 	// robotapp arms every file in the schedule dir, backup copies included.
@@ -361,6 +367,13 @@ func Run() {
 	}
 
 	if *haOn {
+		if *haPassFile != "" {
+			b, err := os.ReadFile(*haPassFile)
+			if err != nil {
+				log.Fatalf("ha: %v", err)
+			}
+			*haPass = strings.TrimSpace(string(b))
+		}
 		startHA(&haConfig{
 			srv: s, sn: *sn, disc: d,
 			broker: pick(*haBroker, *mqttBroker), ca: pick(*haCA, *mqttCA),
@@ -415,6 +428,14 @@ func Run() {
 
 	if *apFallback != "" {
 		go s.WatchWiFi(stop, *apFallback, *apPass, *apGrace)
+	}
+
+	// Before the cloud API, so its hooks are set when the robot first asks.
+	for _, e := range extensions {
+		if e.start != nil {
+			log.Printf("extension: %s", e.name)
+			e.start(s, stop)
+		}
 	}
 
 	if *apiAddr != "" {
@@ -919,6 +940,18 @@ const pageHTML = `<!doctype html>
         app.TimerRequest, the same request API the vendor app uses.</div>
       <div id="schList"></div>
     </div>
+    <div class="card">
+      <div class="row"><span class="k">New schedule</span><span class="v" id="snState">-</span></div>
+      <div class="row"><span class="k">Time</span><span class="v"><input type="time" id="snTime" value="09:00"></span></div>
+      <div class="row"><span class="k">Days</span><span class="v" id="snDays"></span></div>
+      <div class="note">No day ticked means once, at the next time it comes round.</div>
+      <div class="row"><span class="k">Mode</span><span class="v"><select id="snType"></select></span></div>
+      <div class="row"><span class="k">Suction</span><span class="v"><select id="snFan"></select></span></div>
+      <div class="row"><span class="k">Water</span><span class="v"><select id="snMop"></select></span></div>
+      <div class="note">Rooms are cleaned top to bottom. Reorder them after saving with edit.</div>
+      <div id="snRooms"></div>
+      <div class="grid" style="margin-top:8px"><button id="snAdd">Add schedule</button></div>
+    </div>
   </section>
 
   <section class="page" id="p-set" hidden>
@@ -1167,6 +1200,7 @@ async function send(cmd,el){
       else toast(cmd+': '+(j.text||j.error||j.reply||'rejected'),'bad');
   }catch(e){toast(cmd+': '+e,'bad');}
   el.disabled=false;
+  setTimeout(refresh,1500); // the 15 s poll would show the new state late
 }
 function set(id,v){const e=document.getElementById(id); if(e) e.textContent=v||'-';}
 async function refresh(){
@@ -1206,7 +1240,12 @@ async function refresh(){
        set('s-model', (j.robot&&j.robot.model));}
      else{document.getElementById('dot').classList.remove('on');
        set('s-name', j.error||'unreachable');}
-  }catch(e){set('s-name','unreachable');}
+  }catch(e){
+    // x10-ctl itself is gone: nothing below is live any more.
+    set('s-name','unreachable');
+    ['s-bat','s-state','s-local','s-mqtt'].forEach(id=>set(id,'-'));
+    ['dot','ldot','mdot'].forEach(id=>document.getElementById(id).classList.remove('on'));
+  }
 }
 
 // --- camera. Polled at 2 fps only while its page is open, so a phone left on
@@ -1429,8 +1468,10 @@ function loadSchedules(){
 function drawSchedules(){
   fetch('/api/schedules').then(r=>r.ok?r.json():Promise.reject()).then(j=>{
     const list=document.getElementById('schList'); list.innerHTML='';
-    set('schCount', j.schedules.length+' configured');
-    j.schedules.forEach(s=>{
+    const all=j.schedules||[];
+    set('schCount', all.length+' configured');
+    drawNewSchedule(j.names||{});
+    all.forEach(s=>{
       const d=document.createElement('div'); d.className='sched';
       const days=(s.days&&s.days.length)?s.days.join(' '):'once';
       // Room ids mean nothing on their own; the names come from the map, which
@@ -1463,7 +1504,6 @@ function drawSchedules(){
         +'<div id="rml'+s.id+'"></div>'
         +'<div class="grid" style="margin-top:8px"><button data-rooms="'+s.id+'">Save rooms</button></div>'
         +'<div class="grid" style="margin-top:8px"><button data-save="'+s.id+'">Save time</button>'
-        +'<button data-skip="'+s.id+'">Skip next</button>'
         +'<button data-del="'+s.id+'">Delete</button></div>';
       list.appendChild(ed);
       d.querySelector('[data-edit]').onclick=()=>{ ed.hidden=!ed.hidden; };
@@ -1526,7 +1566,6 @@ function drawSchedules(){
                      loadSchedules(); })
           .catch(()=>toast('error'));
       };
-      ed.querySelector('[data-skip]').onclick=()=>schAction({id:s.id,action:'skip'},'skipping next run');
       ed.querySelector('[data-del]').onclick=()=>{
         if(confirm('Delete schedule '+s.id+' ('+s.at+')?'))
           schAction({id:s.id,action:'delete'},'deleted');
@@ -1544,6 +1583,47 @@ function drawSchedules(){
       };
     });
   }).catch(()=>set('schCount','unavailable'));
+}
+
+// The add form is drawn once; redrawing on every list refresh would drop what
+// the user has ticked so far.
+let snDrawn=false;
+function drawNewSchedule(names){
+  if(snDrawn) return;
+  const rooms=(roomSetView&&roomSetView.rooms)||[];
+  if(!rooms.length){ set('snState','no rooms on the map'); return; }
+  snDrawn=true;
+  set('snState','');
+  document.getElementById('snDays').innerHTML=DAYS.map((n,i)=>
+    '<label class="lbl" style="margin-left:6px"><input type="checkbox" class="sndow" value="'+i+'"> '+n+'</label>').join('');
+  const fill=(id,list,def)=>{
+    document.getElementById(id).innerHTML=(list||[]).map((n,i)=>
+      '<option value="'+i+'"'+(i===def?' selected':'')+'>'+n.replace(/_/g,' ')+'</option>').join('');
+  };
+  fill('snType',names.clean_type,2); fill('snFan',names.fan,1); fill('snMop',names.mop_water,1);
+  document.getElementById('snRooms').innerHTML=rooms.map(r=>
+    '<div class="room"><input type="checkbox" class="snroom" value="'+r.id+'" checked>'
+    +'<span class="swatch" style="background:'+(ROOM_RGB[r.id]||'#888')+'"></span>'
+    +'<span style="flex:1">'+r.name+'</span></div>').join('');
+  const btn=document.getElementById('snAdd');
+  btn.onclick=()=>{
+    const t=document.getElementById('snTime').value.split(':');
+    if(t.length<2){ toast('pick a time','bad'); return; }
+    let bits=0;
+    document.querySelectorAll('.sndow:checked').forEach(c=>{ bits|=1<<(+c.value); });
+    const ids=[...document.querySelectorAll('.snroom:checked')].map(c=>+c.value);
+    if(!ids.length){ toast('pick at least one room','bad'); return; }
+    btn.disabled=true;
+    fetch('/api/schedule',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action:'add',hour:+t[0],minute:+t[1],week_bits:bits,rooms:ids,
+        clean_type:+document.getElementById('snType').value,
+        fan:+document.getElementById('snFan').value,
+        mop_water:+document.getElementById('snMop').value})})
+      .then(r=>r.json())
+      .then(j=>{ toast(j.ok?(j.warning||'schedule added'):(j.error||'failed'), j.ok?'ok':'bad');
+                 btn.disabled=false; loadSchedules(); })
+      .catch(()=>{ toast('error','bad'); btn.disabled=false; });
+  };
 }
 
 // --- cleaning settings. Each control writes only its own field: the robot

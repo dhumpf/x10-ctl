@@ -111,15 +111,29 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 		Hour     int    `json:"hour"`
 		Minute   int    `json:"minute"`
 		WeekBits int    `json:"week_bits"`
+		// add only
+		Rooms     []int `json:"rooms"`
+		CleanType *int  `json:"clean_type"`
+		Fan       *int  `json:"fan"`
+		MopWater  *int  `json:"mop_water"`
+		Enabled   *bool `json:"enabled"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json"})
 		return
 	}
-	method, ok := timerMethods[strings.ToLower(strings.TrimSpace(body.Action))]
+	action := strings.ToLower(strings.TrimSpace(body.Action))
+	if action == "add" || action == "create" {
+		s.scheduleAdd(w, r, scheduleAddRequest{
+			Hour: body.Hour, Minute: body.Minute, WeekBits: body.WeekBits, Rooms: body.Rooms,
+			CleanType: body.CleanType, Fan: body.Fan, MopWater: body.MopWater, Enabled: body.Enabled,
+		})
+		return
+	}
+	method, ok := timerMethods[action]
 	if !ok {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"ok": false, "error": "action must be enable, disable, delete, skip, retime or inquiry",
+			"ok": false, "error": "action must be add, enable, disable, delete, skip, retime or inquiry",
 		})
 		return
 	}
@@ -224,7 +238,11 @@ func encodeTimerInfo(s *ScheduleFull) []byte {
 		return pb.FieldBytes(num, inner)
 	}
 
-	info := pb.FieldBytes(1, pb.FieldVarint(1, uint64(s.ID)))
+	// ADD sends no Id: the robot assigns one (see schedule_add.go).
+	var info []byte
+	if s.ID != 0 {
+		info = pb.FieldBytes(1, pb.FieldVarint(1, uint64(s.ID)))
+	}
 
 	status := boolField(1, s.Valid)
 	status = append(status, boolField(2, s.Opened)...)
@@ -242,7 +260,12 @@ func encodeTimerInfo(s *ScheduleFull) []byte {
 
 	// Addition. Omitting it blanked create_time/renew_time on every edit, and
 	// the robot then persisted the record as a fresh slot 0 instead of in place.
-	now := uint64(time.Now().UnixMilli())
+	// Before the clock is set UnixMilli is negative and wraps as uint64.
+	// Keep the record's own renew time then.
+	now := s.RenewTime
+	if t := time.Now(); t.After(plausibleAfter) {
+		now = uint64(t.UnixMilli())
+	}
 	create := s.CreateTime
 	if create == 0 {
 		create = now
