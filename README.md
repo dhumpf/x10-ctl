@@ -2,6 +2,8 @@
 
 x10-ctl is a single static Go binary that gives you local control and a local web UI for a eufy Clean X10 Pro Omni (T2351) robot vacuum, without the vendor cloud. It talks to the robot's 9668 control port, and, when it runs on the robot itself, to the robot's own internal bus through the vendor CLIs that are already installed on the device. On top of that it offers a Home Assistant bridge.
 
+<img src="docs/img/control-phone.jpg" alt="x10-ctl Control page on a phone: robot status and the cleaning buttons" width="320">
+
 ## Scope
 
 This is local control for a robot you **already have root on**. How you get root is out of scope for this project and is not covered here. If you do not control the device, this tool is not for you.
