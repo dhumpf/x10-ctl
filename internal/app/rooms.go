@@ -168,34 +168,14 @@ func (s *server) handleRoomClean(w http.ResponseWriter, r *http.Request) {
 		}
 		body.MapID = uint64(meta.ID)
 	}
+	asked := int(body.CleanTimes)
 	if body.CleanTimes == 0 {
 		body.CleanTimes = 1
 	}
 
-	// Parameters first, then the start. Without this the room's stored settings
-	// win, and AI automation stores sweep_and_mop - see docs/app-control.md.
-	if set, err := readSettings(); err == nil {
-		rp := make([]cloud.RoomParam, 0, len(body.Rooms))
-		for _, id := range body.Rooms {
-			p := cloud.RoomParam{ID: id, CleanTimes: int(body.CleanTimes)}
-			if set.CleanType != nil {
-				p.CleanType = *set.CleanType
-			}
-			if set.Fan != nil {
-				p.Suction = *set.Fan
-			}
-			if set.MopWater != nil {
-				p.Water = *set.MopWater
-			}
-			if set.Extent != nil {
-				p.Intensity = *set.Extent
-			}
-			rp = append(rp, p)
-		}
-		if err := s.cloud.SendRoomParams(body.MapID, rp); err != nil {
-			log.Printf("roomclean: per-room params not sent (%v); the room's own settings will win", err)
-		}
-	}
+	// Parameters first, then the start. The robot persists DP 170, so each
+	// room goes out with its own stored values. See roomCleanParams.
+	s.sendRoomCleanParams(body.MapID, body.Rooms, asked)
 
 	param := roomsParam(body.Rooms, body.MapID, body.CleanTimes)
 	via, err := s.modeCtrlParam(r, dp.MethodRoomClean, param)
@@ -211,4 +191,70 @@ func (s *server) handleRoomClean(w http.ResponseWriter, r *http.Request) {
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 	return json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(v)
+}
+
+// roomCleanParams builds the DP 170 rooms for a room clean. A room with
+// stored per-room values keeps them, because the robot persists what is sent.
+// A room without any gets the global settings, and a room with neither is
+// left out. cleanTimes > 0 is the caller's choice for this run and wins.
+func roomCleanParams(rooms []int, stored *RoomsView, set *CleanSettings, cleanTimes int) []cloud.RoomParam {
+	own := map[int]*RoomParams{}
+	if stored != nil {
+		for _, r := range stored.Rooms {
+			if r.Params != nil {
+				own[r.ID] = r.Params
+			}
+		}
+	}
+	out := make([]cloud.RoomParam, 0, len(rooms))
+	for _, id := range rooms {
+		p := cloud.RoomParam{ID: id, CleanTimes: 1}
+		if rp, ok := own[id]; ok {
+			p.CleanType, p.Suction, p.Water = rp.CleanType, rp.Fan, rp.MopWater
+			p.CornerClean, p.Intensity = rp.CornerClean, rp.CleanExtent
+			if rp.CleanTimes > 0 {
+				p.CleanTimes = rp.CleanTimes
+			}
+		} else if set != nil {
+			if set.CleanType != nil {
+				p.CleanType = *set.CleanType
+			}
+			if set.Fan != nil {
+				p.Suction = *set.Fan
+			}
+			if set.MopWater != nil {
+				p.Water = *set.MopWater
+			}
+			if set.Extent != nil {
+				p.Intensity = *set.Extent
+			}
+		} else {
+			continue
+		}
+		if cleanTimes > 0 {
+			p.CleanTimes = cleanTimes
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// sendRoomCleanParams reads both sources and sends DP 170. A failure is
+// logged only: a clean with stale parameters still cleans.
+func (s *server) sendRoomCleanParams(mapID uint64, rooms []int, cleanTimes int) {
+	stored, err := readRoomDetails()
+	if err != nil {
+		stored = nil
+	}
+	set, err := readSettings()
+	if err != nil {
+		set = nil
+	}
+	rp := roomCleanParams(rooms, stored, set, cleanTimes)
+	if len(rp) == 0 {
+		return
+	}
+	if err := s.cloud.SendRoomParams(mapID, rp); err != nil {
+		log.Printf("roomclean: per-room params not sent (%v)", err)
+	}
 }
