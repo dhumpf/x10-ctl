@@ -583,7 +583,8 @@ func (s *server) disarmStrays(strays []strayTimer) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	del := func(ctx context.Context, id uint64) error {
-		return s.local.Timer(ctx, timerDelete, s.nextSeq(), timerByID(id))
+		_, err := s.sendTimer(ctx, timerDelete, timerByID(id))
+		return err
 	}
 	disarmed, kept, err := disarmStrayTimers(ctx, strays, del)
 	if len(disarmed) > 0 {
