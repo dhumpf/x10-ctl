@@ -2,8 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -226,5 +229,39 @@ func TestAwaitTakesFreshRefusalWithSameSeq(t *testing.T) {
 	ok, found := awaitTimerResult(context.Background(), read, stale, 101, 2*time.Second)
 	if !found || ok {
 		t.Fatalf("fresh refusal behind an identical body: found=%v ok=%v", found, ok)
+	}
+}
+
+// A snapshot that cannot be read is unknown, not empty: the add must not go
+// out, or a stale reply with the same seq could be taken as its answer. Only a
+// channel that does not exist yet counts as empty.
+func TestSnapshotReplyUnknownIsAnError(t *testing.T) {
+	fail := func() ([]byte, error) { return nil, errors.New("torn ring") }
+	if _, err := snapshotReply(fail); err == nil {
+		t.Fatal("unreadable channel accepted as an empty snapshot")
+	}
+	missing := func() ([]byte, error) { return nil, fmt.Errorf("mds x: %w", syscall.ENOENT) }
+	if b, err := snapshotReply(missing); err != nil || b != nil {
+		t.Fatalf("missing channel: got %v %v, want empty snapshot", b, err)
+	}
+	n := 0
+	flaky := func() ([]byte, error) {
+		n++
+		if n < 3 {
+			return nil, errors.New("torn ring")
+		}
+		return []byte{1}, nil
+	}
+	if b, err := snapshotReply(flaky); err != nil || len(b) != 1 {
+		t.Fatalf("retry: got %v %v", b, err)
+	}
+}
+
+// A ring that exists but holds no record is an empty snapshot, not an error,
+// or the first add after a robot boot would always be refused.
+func TestSnapshotReplyEmptyRingIsEmpty(t *testing.T) {
+	empty := func() ([]byte, error) { return nil, fmt.Errorf("mds x: %w", errMDSEmpty) }
+	if b, err := snapshotReply(empty); err != nil || b != nil {
+		t.Fatalf("empty ring: got %v %v, want empty snapshot", b, err)
 	}
 }
