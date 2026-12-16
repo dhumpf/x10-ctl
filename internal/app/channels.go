@@ -44,24 +44,25 @@ func (s *server) runMethod(ctx context.Context, name string, method uint64) (str
 	}
 	return pickChannel(name,
 		lb.Available() && !s.noLocalCtl, func() error { return lb.ModeCtrl(ctx, method, s.nextSeq()) },
-		cb.Ready(), func() error { return cb.ModeCtrl(method) })
+		cb.Ready, func() error { return cb.ModeCtrl(method) })
 }
 
 // pickChannel tries the mds bus, then the data point, and reports which one
 // carried the command. With no data point to fall back on, a bus failure is
 // returned as it is, so the caller sees why rather than "no channel".
-func pickChannel(name string, tryLocal bool, local func() error, cloudReady bool, cloud func() error) (string, error) {
+func pickChannel(name string, tryLocal bool, local func() error, cloudReady func() bool, cloud func() error) (string, error) {
 	if tryLocal {
 		err := local()
 		if err == nil {
 			return "local", nil
 		}
-		if !cloudReady {
+		if !cloudReady() {
 			return "local", err
 		}
 		log.Printf("%s: local path failed (%v), falling back to MQTT", name, err)
+		return "mqtt", cloud()
 	}
-	if cloudReady {
+	if cloudReady() {
 		return "mqtt", cloud()
 	}
 	return "", fmt.Errorf("no channel available for %s", name)
@@ -84,5 +85,5 @@ func (s *server) modeCtrlParamCtx(ctx context.Context, method uint64, param []by
 	log.Printf("modectrl: method %d seq %d param %x", method, seq, param)
 	return pickChannel(fmt.Sprintf("modectrl %d", method),
 		lb.Available() && !s.noLocalCtl, func() error { return lb.ModeCtrlParam(ctx, method, seq, param) },
-		cb.Ready(), func() error { return cb.ModeCtrlParam(method, seq, param) })
+		cb.Ready, func() error { return cb.ModeCtrlParam(method, seq, param) })
 }

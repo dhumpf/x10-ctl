@@ -28,6 +28,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -143,26 +144,43 @@ func strayScheduleFiles() ([]string, error) {
 	return out, nil
 }
 
-// quarantineStraySchedules moves strays into scheduleQuarantine.
-// robotapp reads the directory once at boot, so the move only fixes the boot
-// after. disarmStrayTimers stops the running one.
-func quarantineStraySchedules() ([]string, error) {
+// quarantineStraySchedules moves strays into scheduleQuarantine, except the
+// files in keep. robotapp reads the directory once at boot, so the move only
+// fixes the boot after. disarmStrayTimers stops the running one.
+func quarantineStraySchedules(keep map[string]bool) ([]string, error) {
 	strays, err := strayScheduleFiles()
 	if err != nil || len(strays) == 0 {
 		return nil, err
 	}
-	if err := os.MkdirAll(scheduleQuarantine, 0o700); err != nil {
-		return nil, err
-	}
 	var moved []string
 	for _, name := range strays {
-		dst := filepath.Join(scheduleQuarantine, name)
-		if err := os.Rename(filepath.Join(scheduleDir, name), dst); err != nil {
+		if keep[name] {
+			continue
+		}
+		if err := os.MkdirAll(scheduleQuarantine, 0o700); err != nil {
+			return moved, err
+		}
+		if err := os.Rename(filepath.Join(scheduleDir, name), filepath.Join(scheduleQuarantine, name)); err != nil {
 			return moved, err
 		}
 		moved = append(moved, name)
 	}
 	return moved, nil
+}
+
+// quarantineLogged runs quarantineStraySchedules and logs the result.
+func quarantineLogged(keep map[string]bool) {
+	moved, err := quarantineStraySchedules(keep)
+	if err != nil {
+		log.Printf("schedule: quarantine failed: %v", err)
+	}
+	if len(moved) > 0 {
+		log.Printf("schedule: moved %d stray file(s) to %s: %s - armed until the next reboot",
+			len(moved), scheduleQuarantine, strings.Join(moved, ", "))
+	}
+	if len(keep) > 0 {
+		log.Printf("schedule: %d stray file(s) left in place for a retry at the next start", len(keep))
+	}
 }
 
 // strayTimer is a stray file and the schedule id robotapp armed it under.
@@ -189,49 +207,112 @@ func strayScheduleTimers() ([]strayTimer, error) {
 	return out, nil
 }
 
-// slotScheduleIDs returns the ids the slot files hold.
-func slotScheduleIDs() map[int]bool {
-	ids := map[int]bool{}
+// slotScheduleIDs returns the ids the slot files hold. Any listing or read
+// error is returned: an incomplete scan cannot prove an id is free.
+func slotScheduleIDs() (map[int]bool, error) {
 	entries, err := os.ReadDir(scheduleDir)
 	if err != nil {
-		return ids
+		return nil, err
 	}
+	ids := map[int]bool{}
 	for _, e := range entries {
 		if e.IsDir() || !scheduleSlotFile.MatchString(e.Name()) {
 			continue
 		}
-		if id, err := scanInt(filepath.Join(scheduleDir, e.Name()), "schedule_id"); err == nil && id > 0 {
+		id, err := scanInt(filepath.Join(scheduleDir, e.Name()), "schedule_id")
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", e.Name(), err)
+		}
+		if id > 0 {
 			ids[id] = true
 		}
 	}
-	return ids
+	return ids, nil
+}
+
+// disarmResult sorts the stray ids by outcome. Failed (not sent) and
+// Unconfirmed (no answer) are not known to be gone, so their files stay for a
+// retry at the next start. Refused cannot change on a retry, so it moves.
+type disarmResult struct {
+	Disarmed, Kept, Unconfirmed, Refused, Failed []int
+	Err                                          error
 }
 
 // disarmStrayTimers sends DELETE for each stray id, so the running boot stops
 // firing it. An id a slot file also holds is kept: DELETE goes by id, and
 // would take the real schedule with it. Those stay armed until a reboot.
+// del reports whether the robot accepted (success) and answered at all.
 func disarmStrayTimers(ctx context.Context, strays []strayTimer,
-	del func(context.Context, uint64) error) (disarmed, kept []int, err error) {
-	live := slotScheduleIDs()
+	del func(context.Context, uint64) (success, answered bool, err error)) disarmResult {
+	var res disarmResult
+	var ids []int
 	seen := map[int]bool{}
-	var errs []error
 	for _, st := range strays {
-		if seen[st.ID] {
-			continue
+		if !seen[st.ID] {
+			seen[st.ID] = true
+			ids = append(ids, st.ID)
 		}
-		seen[st.ID] = true
-		if live[st.ID] {
-			kept = append(kept, st.ID)
-			continue
-		}
-		if e := del(ctx, uint64(st.ID)); e != nil {
-			errs = append(errs, fmt.Errorf("delete %d: %w", st.ID, e))
-			continue
-		}
-		disarmed = append(disarmed, st.ID)
 	}
-	return disarmed, kept, errors.Join(errs...)
+	live, err := slotScheduleIDs()
+	if err != nil {
+		res.Failed = ids
+		res.Err = fmt.Errorf("slot scan incomplete, nothing deleted: %w", err)
+		return res
+	}
+	var errs []error
+	for _, id := range ids {
+		if live[id] {
+			res.Kept = append(res.Kept, id)
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			res.Failed = append(res.Failed, id)
+			errs = append(errs, fmt.Errorf("delete %d not started: %w", id, err))
+			continue
+		}
+		success, answered, err := del(ctx, uint64(id))
+		switch {
+		case err != nil:
+			res.Failed = append(res.Failed, id)
+			errs = append(errs, fmt.Errorf("delete %d: %w", id, err))
+		case !answered:
+			res.Unconfirmed = append(res.Unconfirmed, id)
+		case !success:
+			res.Refused = append(res.Refused, id)
+			errs = append(errs, fmt.Errorf("delete %d: %w", id, errTimerRefused))
+		default:
+			res.Disarmed = append(res.Disarmed, id)
+		}
+	}
+	res.Err = errors.Join(errs...)
+	return res
 }
+
+// unresolvedFiles names the stray files whose id is not known to be gone.
+func unresolvedFiles(strays []strayTimer, res disarmResult) map[string]bool {
+	open := map[int]bool{}
+	for _, id := range append(append([]int{}, res.Failed...), res.Unconfirmed...) {
+		open[id] = true
+	}
+	keep := map[string]bool{}
+	for _, st := range strays {
+		if open[st.ID] {
+			keep[st.File] = true
+		}
+	}
+	return keep
+}
+
+// strayFiles names the stray files that carry an id.
+func strayFiles(strays []strayTimer) map[string]bool {
+	keep := map[string]bool{}
+	for _, st := range strays {
+		keep[st.File] = true
+	}
+	return keep
+}
+
+var errTimerRefused = errors.New("the robot refused it")
 
 // handleSchedules serves the YAML. Disk is the fresher of the two sources: the
 // robot rewrites it on every accepted edit, INQUIRY answers the boot snapshot.

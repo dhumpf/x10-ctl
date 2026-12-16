@@ -70,7 +70,7 @@ func TestQuarantineMovesStraysAndKeepsSlots(t *testing.T) {
 		"schedule_clean_2.yaml.pre-timertest-20260817": strayJuly,
 	})
 
-	moved, err := quarantineStraySchedules()
+	moved, err := quarantineStraySchedules(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestQuarantineMovesStraysAndKeepsSlots(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(scheduleDir, "schedule_clean_1.yaml")); err != nil {
 		t.Fatalf("slot file moved: %v", err)
 	}
-	again, err := quarantineStraySchedules()
+	again, err := quarantineStraySchedules(nil)
 	if err != nil || len(again) != 0 {
 		t.Fatalf("second run should be a no-op, got %v %v", again, err)
 	}
@@ -113,6 +113,13 @@ func TestStrayScheduleTimersReadsIDs(t *testing.T) {
 	}
 }
 
+func okDel(sent *[]uint64) func(context.Context, uint64) (bool, bool, error) {
+	return func(_ context.Context, id uint64) (bool, bool, error) {
+		*sent = append(*sent, id)
+		return true, true, nil
+	}
+}
+
 func TestDisarmDeletesOnlyIDsNoSlotHolds(t *testing.T) {
 	// slot 1 is live. A backup of slot 1 shares its id, so deleting it would
 	// delete the real schedule. id 2 has no slot and is safe to delete.
@@ -124,28 +131,105 @@ func TestDisarmDeletesOnlyIDsNoSlotHolds(t *testing.T) {
 	}
 
 	var sent []uint64
-	del := func(_ context.Context, id uint64) error { sent = append(sent, id); return nil }
-	disarmed, kept, err := disarmStrayTimers(context.Background(), strays, del)
-	if err != nil {
-		t.Fatal(err)
+	res := disarmStrayTimers(context.Background(), strays, okDel(&sent))
+	if res.Err != nil {
+		t.Fatal(res.Err)
 	}
 	if len(sent) != 1 || sent[0] != 2 {
 		t.Fatalf("want exactly one DELETE for id 2, got %v", sent)
 	}
-	if len(disarmed) != 1 || disarmed[0] != 2 {
-		t.Fatalf("want id 2 disarmed, got %v", disarmed)
+	if len(res.Disarmed) != 1 || res.Disarmed[0] != 2 {
+		t.Fatalf("want id 2 disarmed, got %v", res.Disarmed)
 	}
-	if len(kept) != 1 || kept[0] != 1 {
-		t.Fatalf("want id 1 kept for its live slot, got %v", kept)
+	if len(res.Kept) != 1 || res.Kept[0] != 1 {
+		t.Fatalf("want id 1 kept for its live slot, got %v", res.Kept)
 	}
 }
 
 func TestDisarmReportsBusErrors(t *testing.T) {
 	scheduleFixture(t, map[string]string{})
-	del := func(context.Context, uint64) error { return errors.New("mds_pub down") }
-	disarmed, _, err := disarmStrayTimers(context.Background(), []strayTimer{{ID: 4}, {ID: 5}}, del)
-	if err == nil || len(disarmed) != 0 {
-		t.Fatalf("want an error and nothing disarmed, got %v %v", disarmed, err)
+	del := func(context.Context, uint64) (bool, bool, error) { return false, false, errors.New("mds_pub down") }
+	res := disarmStrayTimers(context.Background(), []strayTimer{{ID: 4}, {ID: 5}}, del)
+	if res.Err == nil || len(res.Disarmed) != 0 || len(res.Failed) != 2 {
+		t.Fatalf("want an error, nothing disarmed, both failed, got %+v", res)
+	}
+}
+
+// A slot file that cannot be read might hold a stray's id. Deleting then could
+// take the real schedule, so nothing is deleted.
+func TestDisarmSkipsAllOnIncompleteSlotScan(t *testing.T) {
+	scheduleFixture(t, map[string]string{"schedule_clean_1.yaml": slot1})
+	if err := os.Chmod(filepath.Join(scheduleDir, "schedule_clean_1.yaml"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(filepath.Join(scheduleDir, "schedule_clean_1.yaml")); err == nil {
+		t.Skip("running as root, cannot make the slot unreadable")
+	}
+	var sent []uint64
+	res := disarmStrayTimers(context.Background(), []strayTimer{{File: "b", ID: 1}}, okDel(&sent))
+	if len(sent) != 0 || res.Err == nil || len(res.Failed) != 1 {
+		t.Fatalf("want no DELETE and id 1 failed, got sent=%v %+v", sent, res)
+	}
+}
+
+// Sent with no answer, or refused, is not disarmed.
+func TestDisarmSplitsUnansweredAndRefused(t *testing.T) {
+	scheduleFixture(t, map[string]string{})
+	del := func(_ context.Context, id uint64) (bool, bool, error) {
+		switch id {
+		case 4:
+			return false, false, nil // no reply
+		case 5:
+			return false, true, nil // refused
+		}
+		return true, true, nil
+	}
+	res := disarmStrayTimers(context.Background(), []strayTimer{{ID: 4}, {ID: 5}, {ID: 6}}, del)
+	if len(res.Unconfirmed) != 1 || res.Unconfirmed[0] != 4 {
+		t.Errorf("unconfirmed: %v", res.Unconfirmed)
+	}
+	if len(res.Refused) != 1 || res.Refused[0] != 5 {
+		t.Errorf("refused: %v", res.Refused)
+	}
+	if keep := unresolvedFiles([]strayTimer{{File: "r", ID: 5}}, res); keep["r"] {
+		t.Error("a refused stray stays for a retry that cannot change it")
+	}
+	if len(res.Disarmed) != 1 || res.Disarmed[0] != 6 {
+		t.Errorf("disarmed: %v", res.Disarmed)
+	}
+}
+
+// Past the deadline no new DELETE starts.
+func TestDisarmStopsAtDeadline(t *testing.T) {
+	scheduleFixture(t, map[string]string{})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var sent []uint64
+	res := disarmStrayTimers(ctx, []strayTimer{{ID: 4}, {ID: 5}}, okDel(&sent))
+	if len(sent) != 0 || len(res.Failed) != 2 || res.Err == nil {
+		t.Fatalf("want nothing sent after the deadline, got sent=%v %+v", sent, res)
+	}
+}
+
+// A stray whose delete did not land stays in place, so the next start retries
+// it. Resolved strays and id-less files move.
+func TestQuarantineKeepsUnresolvedStrays(t *testing.T) {
+	scheduleFixture(t, map[string]string{
+		"schedule_clean_1.yaml": slot1,
+		"a.bak":                 strayJuly,
+		"b.bak":                 strayJuly,
+	})
+	strays := []strayTimer{{File: "a.bak", ID: 4}, {File: "b.bak", ID: 5}}
+	keep := unresolvedFiles(strays, disarmResult{Disarmed: []int{4}, Unconfirmed: []int{5}})
+	moved, err := quarantineStraySchedules(keep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(moved) != 1 || moved[0] != "a.bak" {
+		t.Fatalf("want only a.bak moved, got %v", moved)
+	}
+	if _, err := os.Stat(filepath.Join(scheduleDir, "b.bak")); err != nil {
+		t.Fatalf("unresolved stray moved: %v", err)
 	}
 }
 

@@ -100,12 +100,6 @@ func Run() {
 	if err != nil {
 		log.Printf("schedule: read strays: %v", err)
 	}
-	if moved, err := quarantineStraySchedules(); err != nil {
-		log.Printf("schedule: quarantine failed: %v", err)
-	} else if len(moved) > 0 {
-		log.Printf("schedule: moved %d stray file(s) to %s: %s - armed until the next reboot",
-			len(moved), scheduleQuarantine, strings.Join(moved, ", "))
-	}
 
 	c := client.NewClient(*host, *port, *sn, *uid, *timeout)
 	d := client.NewDiscoverer(*cache)
@@ -189,8 +183,13 @@ func Run() {
 		go s.laser.Sweep(stop)
 		go s.camera.Sweep(stop)
 	}
+	// A stray with an id stays until its DELETE lands, so a failed send is
+	// retried at the next start. Off the bus nothing can disarm it: move all.
 	if len(strays) > 0 && local.Available() {
+		quarantineLogged(strayFiles(strays))
 		go s.disarmStrays(strays)
+	} else {
+		quarantineLogged(nil)
 	}
 
 	if *haOn {

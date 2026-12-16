@@ -103,3 +103,14 @@ func checkPick(t *testing.T, via string, err error, wantVia, wantErr string) {
 		t.Errorf("error %v, want it to say %q", err, wantErr)
 	}
 }
+
+// MQTT readiness is asked after the bus fails, so a broker that came up during
+// the bus attempt still carries the command.
+func TestPickChannelChecksMQTTAfterBusFails(t *testing.T) {
+	ready := false
+	local := func() error { ready = true; return errors.New("bus down") }
+	via, err := pickChannel("x", true, local, func() bool { return ready }, func() error { return nil })
+	if err != nil || via != "mqtt" {
+		t.Fatalf("got %q %v, want mqtt", via, err)
+	}
+}

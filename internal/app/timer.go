@@ -180,7 +180,7 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	answered, err := s.sendTimer(ctx, method, timer)
+	success, answered, err := s.sendTimer(ctx, method, timer)
 	if err != nil {
 		replyErr(w, http.StatusOK, err)
 		return
@@ -194,8 +194,11 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	sch, err := readSchedules()
 	out := map[string]any{"ok": true, "action": body.Action, "id": body.ID, "bus": "local"}
+	// Not an error: whether open and close have a nonzero ok code is unchecked.
 	if !answered {
 		out["warning"] = "sent, but the robot did not answer in time"
+	} else if !success {
+		out["warning"] = "the robot answered with a nonzero result"
 	}
 	if err == nil {
 		out["schedules"] = sch
@@ -361,7 +364,7 @@ func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	answered, err := s.sendTimer(ctx, timerModify, encodeTimerInfo(cur))
+	success, answered, err := s.sendTimer(ctx, timerModify, encodeTimerInfo(cur))
 	if err != nil {
 		replyErr(w, http.StatusOK, err)
 		return
@@ -377,8 +380,11 @@ func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
 		after = nil
 	}
 	reply := map[string]any{"ok": true, "bus": "local", "schedule": after}
+	// Not an error: whether open and close have a nonzero ok code is unchecked.
 	if !answered {
 		reply["warning"] = "sent, but the robot did not answer in time"
+	} else if !success {
+		reply["warning"] = "the robot answered with a nonzero result"
 	}
 	writeJSON(w, http.StatusOK, reply)
 }
@@ -582,18 +588,21 @@ func parseTimerCustom(b []byte, s *ScheduleFull) {
 func (s *server) disarmStrays(strays []strayTimer) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	del := func(ctx context.Context, id uint64) error {
-		_, err := s.sendTimer(ctx, timerDelete, timerByID(id))
-		return err
+	del := func(ctx context.Context, id uint64) (bool, bool, error) {
+		return s.sendTimer(ctx, timerDelete, timerByID(id))
 	}
-	disarmed, kept, err := disarmStrayTimers(ctx, strays, del)
-	if len(disarmed) > 0 {
-		log.Printf("schedule: disarmed stray timer id(s) %v", disarmed)
+	res := disarmStrayTimers(ctx, strays, del)
+	if len(res.Disarmed) > 0 {
+		log.Printf("schedule: disarmed stray timer id(s) %v", res.Disarmed)
 	}
-	if len(kept) > 0 {
-		log.Printf("schedule: stray id(s) %v share a live slot id, armed until the next reboot", kept)
+	if len(res.Kept) > 0 {
+		log.Printf("schedule: stray id(s) %v share a live slot id, armed until the next reboot", res.Kept)
 	}
-	if err != nil {
-		log.Printf("schedule: disarm strays: %v", err)
+	if len(res.Unconfirmed) > 0 {
+		log.Printf("schedule: DELETE sent for stray id(s) %v, no answer", res.Unconfirmed)
 	}
+	if res.Err != nil {
+		log.Printf("schedule: disarm strays: %v", res.Err)
+	}
+	quarantineLogged(unresolvedFiles(strays, res))
 }

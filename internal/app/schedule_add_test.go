@@ -237,11 +237,11 @@ func TestAwaitTakesFreshRefusalWithSameSeq(t *testing.T) {
 // channel that does not exist yet counts as empty.
 func TestSnapshotReplyUnknownIsAnError(t *testing.T) {
 	fail := func() ([]byte, error) { return nil, errors.New("torn ring") }
-	if _, err := snapshotReply(fail); err == nil {
+	if _, err := snapshotReply(context.Background(), fail); err == nil {
 		t.Fatal("unreadable channel accepted as an empty snapshot")
 	}
 	missing := func() ([]byte, error) { return nil, fmt.Errorf("mds x: %w", syscall.ENOENT) }
-	if b, err := snapshotReply(missing); err != nil || b != nil {
+	if b, err := snapshotReply(context.Background(), missing); err != nil || b != nil {
 		t.Fatalf("missing channel: got %v %v, want empty snapshot", b, err)
 	}
 	n := 0
@@ -252,7 +252,7 @@ func TestSnapshotReplyUnknownIsAnError(t *testing.T) {
 		}
 		return []byte{1}, nil
 	}
-	if b, err := snapshotReply(flaky); err != nil || len(b) != 1 {
+	if b, err := snapshotReply(context.Background(), flaky); err != nil || len(b) != 1 {
 		t.Fatalf("retry: got %v %v", b, err)
 	}
 }
@@ -261,7 +261,7 @@ func TestSnapshotReplyUnknownIsAnError(t *testing.T) {
 // or the first add after a robot boot would always be refused.
 func TestSnapshotReplyEmptyRingIsEmpty(t *testing.T) {
 	empty := func() ([]byte, error) { return nil, fmt.Errorf("mds x: %w", errMDSEmpty) }
-	if b, err := snapshotReply(empty); err != nil || b != nil {
+	if b, err := snapshotReply(context.Background(), empty); err != nil || b != nil {
 		t.Fatalf("empty ring: got %v %v, want empty snapshot", b, err)
 	}
 }

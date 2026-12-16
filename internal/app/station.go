@@ -222,7 +222,7 @@ func (s *server) stationSend(ctx context.Context, action string) (string, error)
 	}
 	return pickChannel("station "+action,
 		onBus && lb.Available() && !s.noLocalCtl, func() error { return lb.StationAction(ctx, code, 0) },
-		known && cb.Ready(), func() error { return cb.Station(action) })
+		func() bool { return known && cb.Ready() }, func() error { return cb.Station(action) })
 }
 
 // error_code bits, mapped on hardware 2026-08-07 by pulling and filling each
