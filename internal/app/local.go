@@ -79,6 +79,7 @@ type Local struct {
 	seen      time.Time
 	lastErr   string
 	workState string
+	workAt    time.Time
 	pose      *RobotPose
 	poseSeen  time.Time
 	poseWant  time.Time
@@ -538,7 +539,7 @@ func (l *Local) WatchStatus(stop <-chan struct{}) {
 			}
 			if st, ok := statusOf(rec); ok && fresh {
 				l.mu.Lock()
-				l.workState = st
+				l.workState, l.workAt = st, time.Now()
 				l.mu.Unlock()
 			}
 		}
@@ -629,6 +630,17 @@ func (l *Local) Languages(ctx context.Context) (string, error) {
 }
 
 // --- telemetry
+
+// reportsSince returns the raw work status and battery with the time each
+// was last received.
+func (l *Local) reportsSince() (work string, workAt time.Time, b Battery, batAt time.Time) {
+	if l == nil {
+		return "", time.Time{}, Battery{}, time.Time{}
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.workState, l.workAt, l.battery, l.seen
+}
 
 func (l *Local) Battery() Battery {
 	l.mu.RLock()

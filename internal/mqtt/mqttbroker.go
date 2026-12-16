@@ -23,6 +23,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"math/big"
 	"net"
@@ -346,6 +347,8 @@ func loadOrCreateCert(certFile, keyFile string) (tls.Certificate, error) {
 	}
 	if _, err := os.Stat(certFile); err == nil {
 		return tls.LoadX509KeyPair(certFile, keyFile)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return tls.Certificate{}, fmt.Errorf("cert %s: %w", certFile, err)
 	}
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -356,11 +359,12 @@ func loadOrCreateCert(certFile, keyFile string) (tls.Certificate, error) {
 	if err != nil {
 		return tls.Certificate{}, err
 	}
+	notBefore, notAfter := certValidity(time.Now())
 	tpl := &x509.Certificate{
 		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: "x10-ctl"},
-		NotBefore:             certBase().Add(-time.Hour),
-		NotAfter:              certBase().AddDate(10, 0, 0),
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
@@ -389,9 +393,12 @@ func loadOrCreateCert(certFile, keyFile string) (tls.Certificate, error) {
 	return tls.X509KeyPair(certPEM, keyPEM)
 }
 
-// certBase is now, or the plausible floor when the clock is not set yet, so a
-// cert minted at boot is not expired the moment the clock is fixed.
-func certBase() time.Time { return clampClock(time.Now()) }
+// certValidity starts at the real clock. The broker and robotapp share the
+// robot's clock, so a cert minted before the clock is set is valid to both.
+// Only the end is clamped: from 1970 it would be 1980, long gone.
+func certValidity(now time.Time) (notBefore, notAfter time.Time) {
+	return now.Add(-time.Hour), clampClock(now).AddDate(10, 0, 0)
+}
 
 func clampClock(now time.Time) time.Time {
 	if now.After(plausibleAfter) {

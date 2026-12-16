@@ -61,9 +61,10 @@ type haBridge struct {
 	base string
 	node string
 
-	mu     sync.Mutex
-	last   map[string]string
-	paused bool
+	mu       sync.Mutex
+	last     map[string]string
+	paused   bool
+	pausedAt time.Time
 }
 
 func newHABridge(srv *server, serial string) *haBridge {
@@ -686,28 +687,36 @@ func (h *haBridge) locate(ctx context.Context) error {
 func (h *haBridge) setPaused(v bool) {
 	h.mu.Lock()
 	h.paused = v
+	if v {
+		h.pausedAt = time.Now()
+	}
 	h.mu.Unlock()
 }
 
-// A run that ended elsewhere (app stop, finished) leaves the robot docked; the
-// remembered pause is stale then and a resume would do nothing.
-func runOver(l *Local) bool {
-	raw, ok := l.ReportedWorkStatus()
-	if !ok || raw == "paused" {
-		return false
+// A run that ended elsewhere (app stop, finished) leaves the robot docked. The
+// remembered pause is stale then and a resume would do nothing. Only reports
+// received after the pause count. A mid-run recharge reports raw cleaning
+// below full, so it keeps the pause. Full on the dock counts only from 30 s
+// after the pause, so readings from around the pause itself do not clear it.
+func runOver(l *Local, since time.Time) bool {
+	raw, workAt, b, batAt := l.reportsSince()
+	switch raw {
+	case "docked":
+		return workAt.After(since)
+	case "cleaning":
+		return b.Valid && b.ChargeState > 0 && b.Level >= 100 && batAt.After(since.Add(dockGrace))
 	}
-	if raw == "docked" {
-		return true
-	}
-	b := l.Battery()
-	return raw == "cleaning" && b.Valid && b.ChargeState > 0 && b.Level >= 100
+	return false
 }
 
 func (h *haBridge) wasPaused() bool {
 	// Forget the pause only on evidence the run is over: a raw docked report, or
 	// a stale "cleaning" with the robot full on its dock. A mid-run recharge
 	// stays below full, so it keeps the pause.
-	if h.srv.local.Available() && runOver(h.srv.local) {
+	h.mu.Lock()
+	since := h.pausedAt
+	h.mu.Unlock()
+	if h.srv.local.Available() && runOver(h.srv.local, since) {
 		h.setPaused(false)
 		return false
 	}

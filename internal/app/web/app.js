@@ -449,10 +449,10 @@ function drawSnRooms(){
   const was={};
   box.querySelectorAll('.snroom').forEach(c=>{ was[c.value]=c.checked; });
   box.innerHTML=rooms.map(r=>
-    '<div class="room"><input type="checkbox" class="snroom" value="'+r.id+'"'
+    '<label class="room"><input type="checkbox" class="snroom" value="'+r.id+'"'
     +((was[r.id]===undefined||was[r.id])?' checked':'')+'>'
     +'<span class="swatch" style="background:'+(ROOM_RGB[r.id]||'#888')+'"></span>'
-    +'<span style="flex:1">'+esc(r.name)+'</span></div>').join('');
+    +'<span style="flex:1">'+esc(r.name)+'</span></label>').join('');
 }
 function drawNewSchedule(names){
   drawSnRooms();
