@@ -90,3 +90,16 @@ func TestClampClock(t *testing.T) {
 		}
 	}
 }
+
+// The broker and robotapp share the robot's clock. A cert minted before that
+// clock is set must be valid at that clock, and still valid once it is set.
+func TestCertValidAtUnsetAndSetClock(t *testing.T) {
+	unset := time.Unix(60, 0)
+	nb, na := certValidity(unset)
+	if unset.Before(nb) {
+		t.Errorf("cert not valid yet at %v: NotBefore %v", unset, nb)
+	}
+	if set := plausibleAfter.AddDate(1, 0, 0); set.After(na) {
+		t.Errorf("cert expired at %v: NotAfter %v", set, na)
+	}
+}

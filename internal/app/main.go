@@ -943,12 +943,12 @@ const pageHTML = `<!doctype html>
     </div>
     <div class="card">
       <div class="row"><span class="k">New schedule</span><span class="v" id="snState">-</span></div>
-      <div class="row"><span class="k">Time</span><span class="v"><input type="time" id="snTime" value="09:00"></span></div>
+      <div class="row"><label class="k" for="snTime">Time</label><span class="v"><input type="time" id="snTime" value="09:00"></span></div>
       <div class="row"><span class="k">Days</span><span class="v" id="snDays"></span></div>
       <div class="note">No day ticked means once, at the next time it comes round.</div>
-      <div class="row"><span class="k">Mode</span><span class="v"><select id="snType"></select></span></div>
-      <div class="row"><span class="k">Suction</span><span class="v"><select id="snFan"></select></span></div>
-      <div class="row"><span class="k">Water</span><span class="v"><select id="snMop"></select></span></div>
+      <div class="row"><label class="k" for="snType">Mode</label><span class="v"><select id="snType"></select></span></div>
+      <div class="row"><label class="k" for="snFan">Suction</label><span class="v"><select id="snFan"></select></span></div>
+      <div class="row"><label class="k" for="snMop">Water</label><span class="v"><select id="snMop"></select></span></div>
       <div class="note">Rooms are cleaned top to bottom. Reorder them after saving with edit.</div>
       <div id="snRooms"></div>
       <div class="grid" style="margin-top:8px"><button id="snAdd">Add schedule</button></div>
@@ -1598,10 +1598,10 @@ function drawSnRooms(){
   const was={};
   box.querySelectorAll('.snroom').forEach(c=>{ was[c.value]=c.checked; });
   box.innerHTML=rooms.map(r=>
-    '<div class="room"><input type="checkbox" class="snroom" value="'+r.id+'"'
+    '<label class="room"><input type="checkbox" class="snroom" value="'+r.id+'"'
     +((was[r.id]===undefined||was[r.id])?' checked':'')+'>'
     +'<span class="swatch" style="background:'+(ROOM_RGB[r.id]||'#888')+'"></span>'
-    +'<span style="flex:1">'+esc(r.name)+'</span></div>').join('');
+    +'<span style="flex:1">'+esc(r.name)+'</span></label>').join('');
 }
 function drawNewSchedule(names){
   drawSnRooms();
