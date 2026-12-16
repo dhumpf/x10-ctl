@@ -50,3 +50,19 @@ func TestRoomCleanParamsSkipsRoomsWithNoSource(t *testing.T) {
 		t.Fatalf("want nothing, got %+v", got)
 	}
 }
+
+// Stored values belong to one map. A clean on another map sends no DP 170:
+// the robot persists it, so globals would overwrite that map's own values.
+func TestCleanParamsOnlyForTheStoredMap(t *testing.T) {
+	stored := &RoomsView{MapID: 77, Rooms: []RoomDetail{{ID: 3, Params: &RoomParams{Fan: 4}}}}
+	global := &CleanSettings{Fan: ip(1)}
+	if got := cleanParamsForMap(77, []int{3}, stored, global, 0); len(got) != 1 || got[0].Suction != 4 {
+		t.Errorf("same map: got %+v, want the stored fan 4", got)
+	}
+	if got := cleanParamsForMap(12, []int{3}, stored, global, 0); got != nil {
+		t.Errorf("other map: got %+v, want nothing sent", got)
+	}
+	if got := cleanParamsForMap(12, []int{3}, nil, global, 0); len(got) != 1 || got[0].Suction != 1 {
+		t.Errorf("no stored view: got %+v, want the global fan 1", got)
+	}
+}

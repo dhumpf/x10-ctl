@@ -229,6 +229,16 @@ func roomCleanParams(rooms []int, stored *RoomsView, set *CleanSettings, cleanTi
 	return out
 }
 
+// cleanParamsForMap builds DP 170 for a clean on mapID. Stored values belong to
+// one map: when they are for another map, nothing is sent, because the robot
+// persists DP 170 and global values would overwrite that map's own.
+func cleanParamsForMap(mapID uint64, rooms []int, stored *RoomsView, set *CleanSettings, cleanTimes int) []cloud.RoomParam {
+	if stored != nil && uint64(stored.MapID) != mapID {
+		return nil
+	}
+	return roomCleanParams(rooms, stored, set, cleanTimes)
+}
+
 // sendRoomCleanParams reads both sources and sends DP 170. A failure is
 // logged only: a clean with stale parameters still cleans.
 func (s *server) sendRoomCleanParams(mapID uint64, rooms []int, cleanTimes int) {
@@ -240,7 +250,7 @@ func (s *server) sendRoomCleanParams(mapID uint64, rooms []int, cleanTimes int) 
 	if err != nil {
 		set = nil
 	}
-	rp := roomCleanParams(rooms, stored, set, cleanTimes)
+	rp := cleanParamsForMap(mapID, rooms, stored, set, cleanTimes)
 	if len(rp) == 0 {
 		return
 	}
