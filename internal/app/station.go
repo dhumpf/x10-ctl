@@ -42,7 +42,6 @@ import (
 	"fmt"
 	"github.com/dhumpf/x10-ctl/internal/dp"
 	"github.com/dhumpf/x10-ctl/internal/pb"
-	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -216,19 +215,14 @@ func (s *server) station(ctx context.Context, action string) (string, error) {
 
 func (s *server) stationSend(ctx context.Context, action string) (string, error) {
 	lb, cb := s.localBus(), s.cloudBus()
-	if code, ok := busStationActions[action]; ok && lb.Available() && !s.noLocalCtl {
-		if err := lb.StationAction(ctx, code, 0); err == nil {
-			return "local", nil
-		}
-		log.Printf("station %s: local failed, falling back", action)
-	}
-	if _, known := dp.StationActions[action]; !known {
+	code, onBus := busStationActions[action]
+	_, known := dp.StationActions[action]
+	if !onBus && !known {
 		return "", fmt.Errorf("unknown action %q", action)
 	}
-	if !cb.Ready() {
-		return "", fmt.Errorf("%s has no bus encoding yet and mqtt is off", action)
-	}
-	return "mqtt", cb.Station(action)
+	return pickChannel("station "+action,
+		onBus && lb.Available() && !s.noLocalCtl, func() error { return lb.StationAction(ctx, code, 0) },
+		known && cb.Ready(), func() error { return cb.Station(action) })
 }
 
 // error_code bits, mapped on hardware 2026-08-07 by pulling and filling each

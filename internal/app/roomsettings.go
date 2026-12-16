@@ -405,16 +405,15 @@ func (s *server) handleRoomSettings(w http.ResponseWriter, r *http.Request) {
 	if v, err := readMapMeta(); err == nil {
 		mapID = v.ID
 	}
+	rp := roomsParamPath()
+	before := stampFile(rp)
 	if err := s.local.SetRoomsCustom(ctx, s.nextSeq(), mapID, body.Rooms, body.CustomEnable, body.SmartMode); err != nil {
 		replyErr(w, http.StatusOK, err)
 		return
 	}
 
-	// The robot rewrites rooms_param.yaml while handling this.
-	select {
-	case <-ctx.Done():
-	case <-time.After(900 * time.Millisecond):
-	}
+	// The robot rewrites rooms_param.yaml after it replies.
+	awaitRewrite(ctx, rp, before, 900*time.Millisecond)
 	view, _ := readRoomDetails()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bus": "local", "view": view})
 }
@@ -482,14 +481,13 @@ func (s *server) handleRoomRename(w http.ResponseWriter, r *http.Request) {
 	if v, err := readMapMeta(); err == nil {
 		mapID = v.ID
 	}
+	rp := roomsParamPath()
+	before := stampFile(rp)
 	if err := s.local.RenameRoom(ctx, s.nextSeq(), mapID, body.ID, body.Name); err != nil {
 		replyErr(w, http.StatusOK, err)
 		return
 	}
-	select {
-	case <-ctx.Done():
-	case <-time.After(900 * time.Millisecond):
-	}
+	awaitRewrite(ctx, rp, before, 900*time.Millisecond)
 	view, _ := readRoomDetails()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bus": "local", "view": view})
 }
@@ -531,14 +529,13 @@ func (s *server) handleRoomsBatch(w http.ResponseWriter, r *http.Request) {
 	if v, err := readMapMeta(); err == nil {
 		mapID = v.ID
 	}
+	rp := roomsParamPath()
+	before := stampFile(rp)
 	if err := s.local.BatchRename(ctx, s.nextSeq(), mapID, body.Rooms); err != nil {
 		replyErr(w, http.StatusOK, err)
 		return
 	}
-	select {
-	case <-ctx.Done():
-	case <-time.After(900 * time.Millisecond):
-	}
+	awaitRewrite(ctx, rp, before, 900*time.Millisecond)
 	view, _ := readRoomDetails()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bus": "local", "view": view})
 }
