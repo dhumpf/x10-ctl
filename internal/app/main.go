@@ -184,12 +184,13 @@ func Run() {
 		go s.camera.Sweep(stop)
 	}
 	// A stray with an id stays until its DELETE lands, so a failed send is
-	// retried at the next start. Off the bus nothing can disarm it: move all.
+	// retried at the next start. Off the bus nothing can disarm it: move all
+	// but the unread ones, which a later start may still read.
 	if len(strays) > 0 && local.Available() {
 		quarantineLogged(strayFiles(strays))
 		go s.disarmStrays(strays)
 	} else {
-		quarantineLogged(nil)
+		quarantineLogged(unreadFiles(strays))
 	}
 
 	if *haOn {

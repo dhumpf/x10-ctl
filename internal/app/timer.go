@@ -203,7 +203,7 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		out["schedules"] = sch
 	} else {
-		out["warning"] = fmt.Sprintf("sent, but could not re-read schedules: %v", err)
+		out["readback_error"] = fmt.Sprintf("could not re-read schedules: %v", err)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -237,5 +238,42 @@ func TestTimerByIDIsDeleteFrame(t *testing.T) {
 	// TimerInfo { Id id = 1 { value = 1 } } for id 7: 0a 02 08 07.
 	if got := fmt.Sprintf("% x", timerByID(7)); got != "0a 02 08 07" {
 		t.Fatalf("timerByID(7) = %s", got)
+	}
+}
+
+// A stray that cannot be read has an unknown id. It is reported, never sent a
+// DELETE, and never moved, so a later start can read and disarm it.
+func TestUnreadStrayIsKept(t *testing.T) {
+	scheduleFixture(t, map[string]string{"schedule_clean_1.yaml": slot1, "x.bak": strayJuly})
+	if err := os.Chmod(filepath.Join(scheduleDir, "x.bak"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(filepath.Join(scheduleDir, "x.bak")); err == nil {
+		t.Skip("running as root, cannot make the stray unreadable")
+	}
+	strays, err := strayScheduleTimers()
+	if err != nil || len(strays) != 1 || !strays[0].Unread {
+		t.Fatalf("want x.bak listed as unread, got %+v %v", strays, err)
+	}
+	var sent []uint64
+	res := disarmStrayTimers(context.Background(), strays, okDel(&sent))
+	if len(sent) != 0 {
+		t.Fatalf("DELETE sent for an unknown id: %v", sent)
+	}
+	for _, keep := range []map[string]bool{strayFiles(strays), unresolvedFiles(strays, res), unreadFiles(strays)} {
+		moved, err := quarantineStraySchedules(keep)
+		if err != nil || len(moved) != 0 {
+			t.Fatalf("unread stray moved: %v %v", moved, err)
+		}
+	}
+}
+
+// A readable stray whose schedule_id cannot be parsed has an unknown id too.
+func TestUnparsedStrayIDIsUnread(t *testing.T) {
+	long := "note: " + strings.Repeat("x", 70<<10) + "\nschedule_id: 7\n"
+	scheduleFixture(t, map[string]string{"schedule_clean_1.yaml": slot1, "y.bak": long})
+	strays, err := strayScheduleTimers()
+	if err != nil || len(strays) != 1 || !strays[0].Unread {
+		t.Fatalf("want y.bak unread, got %+v %v", strays, err)
 	}
 }

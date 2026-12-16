@@ -25,6 +25,7 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -179,7 +180,13 @@ func quarantineLogged(keep map[string]bool) {
 			len(moved), scheduleQuarantine, strings.Join(moved, ", "))
 	}
 	if len(keep) > 0 {
-		log.Printf("schedule: %d stray file(s) left in place for a retry at the next start", len(keep))
+		names := make([]string, 0, len(keep))
+		for n := range keep {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		log.Printf("schedule: stray file(s) left in %s for a retry at the next start, move by hand once disarmed: %s",
+			scheduleDir, strings.Join(names, ", "))
 	}
 }
 
@@ -187,6 +194,9 @@ func quarantineLogged(keep map[string]bool) {
 type strayTimer struct {
 	File string
 	ID   int
+	// Unread is a file that could not be read, so its id is unknown. It is
+	// never moved: the next start may read it and disarm it.
+	Unread bool
 }
 
 // strayScheduleTimers reads the schedule id out of each stray. Read it before
@@ -198,7 +208,17 @@ func strayScheduleTimers() ([]strayTimer, error) {
 	}
 	var out []strayTimer
 	for _, name := range names {
-		id, err := scanInt(filepath.Join(scheduleDir, name), "schedule_id")
+		path := filepath.Join(scheduleDir, name)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			out = append(out, strayTimer{File: name, Unread: true})
+			continue
+		}
+		id, err := scanInt(path, "schedule_id")
+		if err != nil && bytes.Contains(data, []byte("schedule_id")) {
+			out = append(out, strayTimer{File: name, Unread: true}) // id there, not parsed
+			continue
+		}
 		if err != nil || id <= 0 {
 			continue
 		}
@@ -248,7 +268,7 @@ func disarmStrayTimers(ctx context.Context, strays []strayTimer,
 	var ids []int
 	seen := map[int]bool{}
 	for _, st := range strays {
-		if !seen[st.ID] {
+		if st.ID > 0 && !seen[st.ID] {
 			seen[st.ID] = true
 			ids = append(ids, st.ID)
 		}
@@ -294,16 +314,27 @@ func unresolvedFiles(strays []strayTimer, res disarmResult) map[string]bool {
 	for _, id := range append(append([]int{}, res.Failed...), res.Unconfirmed...) {
 		open[id] = true
 	}
-	keep := map[string]bool{}
+	keep := unreadFiles(strays)
 	for _, st := range strays {
-		if open[st.ID] {
+		if st.ID > 0 && open[st.ID] {
 			keep[st.File] = true
 		}
 	}
 	return keep
 }
 
-// strayFiles names the stray files that carry an id.
+// unreadFiles names the stray files whose id could not be read.
+func unreadFiles(strays []strayTimer) map[string]bool {
+	keep := map[string]bool{}
+	for _, st := range strays {
+		if st.Unread {
+			keep[st.File] = true
+		}
+	}
+	return keep
+}
+
+// strayFiles names the stray files that carry an id or could not be read.
 func strayFiles(strays []strayTimer) map[string]bool {
 	keep := map[string]bool{}
 	for _, st := range strays {

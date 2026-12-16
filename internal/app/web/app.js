@@ -302,11 +302,18 @@ function loadMap(){
 
 // --- schedules
 const DAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+// schToast shows a timer reply: the error, else any warning, else label.
+function schToast(j,label){
+  const warn=[j.warning,j.readback_error].filter(Boolean).join('. ');
+  if(!j.ok) toast(j.error||'failed','bad');
+  else if(warn) toast(warn,'bad');
+  else toast(label);
+}
 function schAction(body,label){
   fetch('/api/schedule',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify(body)})
     .then(r=>r.json())
-    .then(j=>{ toast(j.ok?label:(j.error||'failed')); loadSchedules(); })
+    .then(j=>{ schToast(j,label); loadSchedules(); })
     .catch(()=>toast('error'));
 }
 // Room names and the room list both live on the settings payload, and the room
@@ -414,7 +421,7 @@ function drawSchedules(){
         fetch('/api/schedulerooms',{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({id:s.id,rooms:picked.map(id=>({id:id}))})})
           .then(r=>r.json())
-          .then(j=>{ toast(j.ok?('rooms saved, cleaning order '+picked.join(' → ')):(j.error||'failed'));
+          .then(j=>{ schToast(j,'rooms saved, cleaning order '+picked.join(' → '));
                      loadSchedules(); })
           .catch(()=>toast('error'));
       };
@@ -429,7 +436,7 @@ function drawSchedules(){
         fetch('/api/schedule',{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({id:+b.dataset.id,action:b.dataset.act})})
           .then(r=>r.json()).then(j=>{
-            toast(j.ok?('schedule '+b.dataset.id+' '+b.dataset.act+'d'):(j.error||'failed'));
+            schToast(j,'schedule '+b.dataset.id+' '+b.dataset.act+'d');
             loadSchedules();
           }).catch(()=>{ toast('error'); b.disabled=false; });
       };
@@ -480,8 +487,7 @@ function drawNewSchedule(names){
         fan:+document.getElementById('snFan').value,
         mop_water:+document.getElementById('snMop').value})})
       .then(r=>r.json())
-      .then(j=>{ toast(j.ok?(j.warning||'schedule added'):(j.error||'failed'), j.ok?'ok':'bad');
-                 btn.disabled=false; loadSchedules(); })
+      .then(j=>{ schToast(j,'schedule added'); btn.disabled=false; loadSchedules(); })
       .catch(()=>{ toast('error','bad'); btn.disabled=false; });
   };
 }
