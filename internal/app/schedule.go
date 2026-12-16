@@ -309,14 +309,9 @@ func readScheduleRooms(path string) []int {
 // ScheduleRoom is one room in a schedule, with the parameters it will be
 // cleaned with. Mirrors a rooms_custom_N block.
 type ScheduleRoom struct {
-	ID          int `json:"id"`
-	Order       int `json:"order"`
-	CleanType   int `json:"clean_type"`
-	Fan         int `json:"fan"`
-	MopWater    int `json:"mop_water"`
-	CornerClean int `json:"corner_clean"`
-	CleanExtent int `json:"clean_extent"`
-	CleanTimes  int `json:"clean_times"`
+	ID    int `json:"id"`
+	Order int `json:"order"`
+	RoomParams
 }
 
 // ScheduleFull is everything MOTIFY needs to send back.
@@ -429,7 +424,7 @@ func readScheduleRoomBlocks(path string) []ScheduleRoom {
 		if line == trimmed {
 			flush()
 			if strings.HasPrefix(trimmed, "rooms_custom_") {
-				cur = &ScheduleRoom{CleanTimes: 1}
+				cur = &ScheduleRoom{RoomParams: RoomParams{CleanTimes: 1}}
 			}
 			continue
 		}

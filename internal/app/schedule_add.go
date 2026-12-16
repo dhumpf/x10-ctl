@@ -106,9 +106,8 @@ func buildAddRecord(req scheduleAddRequest, view *RoomsView, now time.Time, user
 			return nil, fmt.Errorf("room %d listed twice", id)
 		}
 		seen[id] = true
-		rooms = append(rooms, ScheduleRoom{
-			ID: id, Order: i, CleanType: ct, Fan: fan, MopWater: mop, CleanTimes: 1,
-		})
+		rooms = append(rooms, ScheduleRoom{ID: id, Order: i,
+			RoomParams: RoomParams{CleanType: ct, Fan: fan, MopWater: mop, CleanTimes: 1}})
 	}
 
 	enabled := true
@@ -224,7 +223,7 @@ func (s *server) sendAdd(ctx context.Context, rec *ScheduleFull) (success, answe
 func (s *server) scheduleAdd(w http.ResponseWriter, r *http.Request, req scheduleAddRequest) {
 	view, err := readRoomDetails()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	user := ""
@@ -233,7 +232,7 @@ func (s *server) scheduleAdd(w http.ResponseWriter, r *http.Request, req schedul
 	}
 	rec, err := buildAddRecord(req, view, time.Now(), user)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusBadRequest, err)
 		return
 	}
 
@@ -241,7 +240,7 @@ func (s *server) scheduleAdd(w http.ResponseWriter, r *http.Request, req schedul
 	defer cancel()
 	ok, answered, err := s.sendAdd(ctx, rec)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	if answered && !ok {

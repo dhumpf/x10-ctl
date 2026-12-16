@@ -108,10 +108,6 @@ func (s *server) scheduleFull(ctx context.Context, id int) (*ScheduleFull, error
 }
 
 func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST only"})
-		return
-	}
 	var body struct {
 		ID       uint64 `json:"id"`
 		Action   string `json:"action"`
@@ -125,8 +121,7 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 		MopWater  *int  `json:"mop_water"`
 		Enabled   *bool `json:"enabled"`
 	}
-	if err := decodeJSON(w, r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json"})
+	if !postJSON(w, r, &body) {
 		return
 	}
 	action := strings.ToLower(strings.TrimSpace(body.Action))
@@ -169,7 +164,7 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 		// silently dropped by the robot. Rebuild from the live record.
 		cur, err := s.scheduleFull(r.Context(), int(body.ID))
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusBadRequest, err)
 			return
 		}
 		cur.Hour, cur.Minute, cur.WeekBits = body.Hour, body.Minute, body.WeekBits
@@ -187,13 +182,13 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 
 	release, err := s.timerSlot(ctx)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	err = s.local.Timer(ctx, method, s.nextSeq(), timer)
 	release()
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 
@@ -242,16 +237,6 @@ func encodeTimerInfo(s *ScheduleFull) []byte {
 		}
 		return pb.FieldVarint(num, 1)
 	}
-	// An enum wrapped in its own submessage, the shape used throughout these
-	// protos: present-but-empty means the zero value, absent means unset.
-	enumMsg := func(num uint64, v int) []byte {
-		var inner []byte
-		if v != 0 {
-			inner = pb.FieldVarint(1, uint64(v))
-		}
-		return pb.FieldBytes(num, inner)
-	}
-
 	// ADD sends no Id: the robot assigns one (see schedule_add.go).
 	var info []byte
 	if s.ID != 0 {
@@ -304,21 +289,7 @@ func encodeTimerInfo(s *ScheduleFull) []byte {
 		if order != 0 {
 			room = append(room, pb.FieldVarint(2, uint64(order))...)
 		}
-		room = append(room, enumMsg(6, r.CleanType)...)
-		room = append(room, enumMsg(7, r.Fan)...)
-		// MopMode carries level and corner_clean together.
-		var mop []byte
-		if r.MopWater != 0 {
-			mop = pb.FieldVarint(1, uint64(r.MopWater))
-		}
-		if r.CornerClean != 0 {
-			mop = append(mop, pb.FieldVarint(2, uint64(r.CornerClean))...)
-		}
-		room = append(room, pb.FieldBytes(8, mop)...)
-		room = append(room, enumMsg(9, r.CleanExtent)...)
-		if r.CleanTimes > 0 {
-			room = append(room, pb.FieldVarint(10, uint64(r.CleanTimes))...)
-		}
+		room = append(room, r.RoomParams.encodeCustom(6)...)
 		rooms = append(rooms, pb.FieldBytes(3, room)...)
 	}
 
@@ -336,16 +307,11 @@ func encodeTimerInfo(s *ScheduleFull) []byte {
 
 // handleScheduleRooms replaces which rooms a schedule cleans, and in what order.
 func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST only"})
-		return
-	}
 	var body struct {
 		ID    int            `json:"id"`
 		Rooms []ScheduleRoom `json:"rooms"`
 	}
-	if err := decodeJSON(w, r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json"})
+	if !postJSON(w, r, &body) {
 		return
 	}
 	if body.ID <= 0 || len(body.Rooms) == 0 {
@@ -357,12 +323,12 @@ func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
 
 	cur, err := s.scheduleFull(r.Context(), body.ID)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusBadRequest, err)
 		return
 	}
 	known, err := readRoomDetails()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	have := map[int]bool{}
@@ -400,13 +366,13 @@ func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	release, err := s.timerSlot(ctx)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	err = s.local.Timer(ctx, timerModify, s.nextSeq(), encodeTimerInfo(cur))
 	release()
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	// Read back off disk once the robot has had time to rewrite the file. The
@@ -583,7 +549,7 @@ func parseTimerCustom(b []byte, s *ScheduleFull) {
 		case f.Num == 2 && f.Wire == 2:
 			s.SmartMode = enumOf(f.Data) != 0
 		case f.Num == 3 && f.Wire == 2: // Room
-			r := ScheduleRoom{CleanTimes: 1}
+			r := ScheduleRoom{RoomParams: RoomParams{CleanTimes: 1}}
 			for _, g := range pb.ParseFields(f.Data) {
 				switch {
 				case g.Num == 1 && g.Wire == 0:

@@ -1,0 +1,66 @@
+  :root{--bg:#f4f5f7;--card:#fff;--fg:#14161a;--muted:#6b7280;--line:#e5e7eb;
+        --accent:#2563eb;--move:#b45309;--ok:#15803d;--bad:#b91c1c}
+  @media(prefers-color-scheme:dark){:root{--bg:#0d0f13;--card:#171a21;--fg:#e8eaed;
+        --muted:#9aa1ac;--line:#262b34;--accent:#5b9dff;--move:#f59e0b;--ok:#4ade80;--bad:#f87171}}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+       display:flex;justify-content:center;padding:24px 16px}
+  main{width:100%;max-width:460px}
+  h1{font-size:1.15rem;margin:0 0 2px}
+  .sub{color:var(--muted);font-size:.85rem;margin-bottom:18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;
+        padding:16px;margin-bottom:16px}
+  .row{display:flex;justify-content:space-between;gap:12px;padding:4px 0;font-size:.92rem}
+  .row .k{color:var(--muted)} .row .v{font-weight:600;text-align:right;word-break:break-all}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  button{font:inherit;font-weight:600;padding:16px;border-radius:12px;border:1px solid var(--line);
+         background:var(--card);color:var(--fg);cursor:pointer;transition:.12s;
+         user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:manipulation}
+  button:hover{border-color:var(--accent)} button:active{transform:scale(.98)}
+  button:disabled{opacity:.5;cursor:wait}
+  button.move{border-color:var(--move);color:var(--move)}
+  .full{grid-column:1/-1}
+  .tag{font-size:.7rem;color:var(--move);font-weight:700}
+  .tag.mq{color:var(--accent)}
+  .tag.untested{color:var(--muted)}
+  img{width:100%;border-radius:10px;display:block;margin-top:10px;background:var(--bg)}
+  /* the map is 266x336; smoothing it turns a grid into mush */
+  img.pix{image-rendering:pixelated}
+  .lbl{font-weight:500;color:var(--muted);cursor:pointer;user-select:none}
+  .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+  .tabs button{padding:6px 10px;font-size:.8rem;border-radius:8px}
+  .tabs button.on{border-color:var(--accent);color:var(--accent)}
+  nav{display:flex;gap:6px;margin-bottom:14px;flex-wrap:wrap}
+  nav button{flex:1;padding:9px 6px;font-size:.85rem;border-radius:10px}
+  nav button.on{border-color:var(--accent);color:var(--accent);font-weight:700}
+  .note{font-size:.78rem;color:var(--muted);margin:6px 0 2px;line-height:1.45}
+  .sched{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line)}
+  .sched .st{font-weight:700;font-size:1.05rem;min-width:58px}
+  .sched .sd{color:var(--muted);font-size:.85rem;flex:1}
+  .sched .sx{font-size:.72rem;font-weight:700;color:var(--ok)}
+  .sched.off{opacity:.45} .sched.off .sx{color:var(--muted)}
+  .room{display:flex;align-items:center;gap:9px;padding:7px 0;border-top:1px solid var(--line);font-size:.92rem}
+  .room input{width:18px;height:18px;accent-color:var(--accent)}
+  .room .rid{color:var(--muted);font-size:.75rem;min-width:18px}
+  .room .ord{min-width:16px;font-size:.78rem;font-weight:600;color:var(--accent);text-align:right}
+  .swatch{width:13px;height:13px;border-radius:3px;flex:none}
+  .dpad{display:grid;gap:8px;margin-top:10px;justify-content:center;
+    grid-template-columns:repeat(3,64px);grid-template-rows:repeat(3,52px);
+    grid-template-areas:". u ." "l c r" ". d ."}
+  .dpad button{font-size:20px;line-height:1}
+  #mlidar{width:100%;aspect-ratio:2/1.15;background:var(--bg);border-radius:10px;margin-bottom:10px}
+  #mcam{width:100%;border-radius:10px;margin:8px 0}
+  /* An img is draggable by default, and that gesture is the same gesture used
+     to size a zone. The browser wins, so the first drag ghosted the map. */
+  #map{-webkit-user-drag:none;user-select:none;-webkit-user-select:none}
+  .hit{color:#ff5c5c;font-weight:600}
+  #lidar{width:100%;aspect-ratio:1;background:var(--bg);border-radius:10px;margin-top:10px}
+  #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);
+         background:var(--card);border:1px solid var(--line);border-radius:10px;
+         padding:10px 16px;font-size:.9rem;opacity:0;transition:.2s;pointer-events:none;
+         box-shadow:0 6px 24px rgba(0,0,0,.25);max-width:90vw}
+  #toast.show{opacity:1} #toast.ok{border-color:var(--ok)} #toast.bad{border-color:var(--bad)}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--bad);
+       margin-right:7px;vertical-align:middle}
+  .dot.on{background:var(--ok)}

@@ -182,7 +182,7 @@ func (s *server) handleZones(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		zones, err := readZones()
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		frame, _ := readMapFrame()
@@ -208,7 +208,7 @@ func (s *server) handleZones(w http.ResponseWriter, r *http.Request) {
 		mapID = v.ID
 	}
 	if err := s.local.SetZones(ctx, s.nextSeq(), mapID, body.Zones); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	select {

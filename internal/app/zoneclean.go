@@ -79,17 +79,12 @@ func originCM(meta *mapMeta) (int, int, error) {
 }
 
 func (s *server) handleZoneClean(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST only"})
-		return
-	}
 	var body struct {
 		Zones      []ZoneRect `json:"zones"`
 		MapID      uint64     `json:"map_id"`
 		CleanTimes uint64     `json:"clean_times"`
 	}
-	if err := decodeJSON(w, r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json"})
+	if !postJSON(w, r, &body) {
 		return
 	}
 	if len(body.Zones) == 0 {
@@ -101,7 +96,7 @@ func (s *server) handleZoneClean(w http.ResponseWriter, r *http.Request) {
 	if body.MapID == 0 {
 		meta, err := readMapMeta()
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		body.MapID = uint64(meta.ID)
@@ -114,18 +109,18 @@ func (s *server) handleZoneClean(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	meta, err := readMapMeta()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	ox, oy, err := originCM(meta)
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	param := zonesParam(body.Zones, body.MapID, body.CleanTimes, ox, oy)
 	via, err := s.modeCtrlParamCtx(ctx, dp.MethodZonesClean, param)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -150,7 +145,7 @@ func (s *server) handleSpotClean(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	via, err := s.modeCtrlParamCtx(ctx, dp.MethodSpotClean, spotParam())
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "command": "spotclean", "bus": via})

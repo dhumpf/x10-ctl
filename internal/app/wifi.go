@@ -224,7 +224,7 @@ func (s *server) handleWiFi(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.local.JoinWiFi(ctx, body.SSID, body.Pass); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	ip, up := wlanUp()

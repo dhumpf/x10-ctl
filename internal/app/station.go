@@ -247,7 +247,7 @@ func (s *server) handleStation(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		st, err := s.local.StationStatus(ctx)
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -271,7 +271,7 @@ func (s *server) handleStation(w http.ResponseWriter, r *http.Request) {
 
 	if action == "stopdry" {
 		if err := s.local.StopDry(ctx); err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusOK, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": action, "bus": "local"})
@@ -281,7 +281,7 @@ func (s *server) handleStation(w http.ResponseWriter, r *http.Request) {
 	// A duration only means anything for dry, and only on the bus.
 	if code, ok := busStationActions[action]; ok && secs > 0 && s.local.Available() && !s.noLocalCtl {
 		if err := s.local.StationAction(ctx, code, secs); err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusOK, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -291,7 +291,7 @@ func (s *server) handleStation(w http.ResponseWriter, r *http.Request) {
 	}
 	via, err := s.station(ctx, action)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": action, "bus": via})

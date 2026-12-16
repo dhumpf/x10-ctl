@@ -8,7 +8,6 @@ package app
 
 import (
 	"bufio"
-	"encoding/json"
 	"github.com/dhumpf/x10-ctl/internal/cloud"
 	"github.com/dhumpf/x10-ctl/internal/dp"
 	"github.com/dhumpf/x10-ctl/internal/pb"
@@ -110,7 +109,7 @@ func readRooms() ([]Room, string, error) {
 func (s *server) handleRooms(w http.ResponseWriter, r *http.Request) {
 	rooms, mapName, err := readRooms()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	meta, _ := readMapMeta()
@@ -143,17 +142,12 @@ func roomsParam(rooms []int, mapID, cleanTimes uint64) []byte {
 
 // handleRoomClean starts a room-selective clean over whichever channel is up.
 func (s *server) handleRoomClean(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST only"})
-		return
-	}
 	var body struct {
 		Rooms      []int  `json:"rooms"`
 		MapID      uint64 `json:"map_id"`
 		CleanTimes uint64 `json:"clean_times"`
 	}
-	if err := decodeJSON(w, r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json"})
+	if !postJSON(w, r, &body) {
 		return
 	}
 	if len(body.Rooms) == 0 {
@@ -163,7 +157,7 @@ func (s *server) handleRoomClean(w http.ResponseWriter, r *http.Request) {
 	if body.MapID == 0 {
 		meta, err := readMapMeta()
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		body.MapID = uint64(meta.ID)
@@ -180,17 +174,13 @@ func (s *server) handleRoomClean(w http.ResponseWriter, r *http.Request) {
 	param := roomsParam(body.Rooms, body.MapID, body.CleanTimes)
 	via, err := s.modeCtrlParam(r, dp.MethodRoomClean, param)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "command": "roomclean", "bus": via,
 		"rooms": body.Rooms, "map_id": body.MapID, "clean_times": body.CleanTimes,
 	})
-}
-
-func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
-	return json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(v)
 }
 
 // roomCleanParams builds the DP 170 rooms for a room clean. A room with

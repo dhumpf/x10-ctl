@@ -237,32 +237,7 @@ func roomsCustom(rooms []RoomDetail, enable *bool, smart *bool) []byte {
 		if r.Params == nil {
 			continue
 		}
-		p := r.Params
-		var custom []byte
-		enumField := func(field uint64, v int) {
-			var inner []byte
-			if v != 0 {
-				inner = pb.FieldVarint(1, uint64(v))
-			}
-			custom = append(custom, pb.FieldBytes(field, inner)...)
-		}
-		enumField(1, p.CleanType)
-		enumField(2, p.Fan)
-		// MopMode carries level and corner_clean together, so it is built by
-		// hand rather than through enumField.
-		var mop []byte
-		if p.MopWater != 0 {
-			mop = pb.FieldVarint(1, uint64(p.MopWater))
-		}
-		if p.CornerClean != 0 {
-			mop = append(mop, pb.FieldVarint(2, uint64(p.CornerClean))...)
-		}
-		custom = append(custom, pb.FieldBytes(3, mop)...)
-		enumField(4, p.CleanExtent)
-		if p.CleanTimes > 0 {
-			custom = append(custom, pb.FieldVarint(5, uint64(p.CleanTimes))...)
-		}
-
+		custom := r.Params.encodeCustom(1)
 		room := append(pb.FieldVarint(1, uint64(r.ID)), pb.FieldBytes(2, custom)...)
 		parmBody = append(parmBody, pb.FieldBytes(1, room)...)
 	}
@@ -375,7 +350,7 @@ func (s *server) handleRoomSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		view, err := readRoomDetails()
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -431,7 +406,7 @@ func (s *server) handleRoomSettings(w http.ResponseWriter, r *http.Request) {
 		mapID = v.ID
 	}
 	if err := s.local.SetRoomsCustom(ctx, s.nextSeq(), mapID, body.Rooms, body.CustomEnable, body.SmartMode); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 
@@ -461,16 +436,11 @@ func (l *Local) RenameRoom(ctx context.Context, seq uint64, mapID, id int, name 
 }
 
 func (s *server) handleRoomRename(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST only"})
-		return
-	}
 	var body struct {
 		ID   int    `json:"id"`
 		Name string `json:"name"`
 	}
-	if err := decodeJSON(w, r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json"})
+	if !postJSON(w, r, &body) {
 		return
 	}
 	body.Name = strings.TrimSpace(body.Name)
@@ -485,7 +455,7 @@ func (s *server) handleRoomRename(w http.ResponseWriter, r *http.Request) {
 	// than trust the robot to reject it.
 	known, err := readRoomDetails()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	found := false
@@ -513,7 +483,7 @@ func (s *server) handleRoomRename(w http.ResponseWriter, r *http.Request) {
 		mapID = v.ID
 	}
 	if err := s.local.RenameRoom(ctx, s.nextSeq(), mapID, body.ID, body.Name); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	select {
@@ -549,15 +519,10 @@ func (l *Local) BatchRename(ctx context.Context, seq uint64, mapID int, rooms []
 }
 
 func (s *server) handleRoomsBatch(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST only"})
-		return
-	}
 	var body struct {
 		Rooms []RoomDetail `json:"rooms"`
 	}
-	if err := decodeJSON(w, r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json"})
+	if !postJSON(w, r, &body) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
@@ -567,7 +532,7 @@ func (s *server) handleRoomsBatch(w http.ResponseWriter, r *http.Request) {
 		mapID = v.ID
 	}
 	if err := s.local.BatchRename(ctx, s.nextSeq(), mapID, body.Rooms); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	select {
@@ -606,15 +571,10 @@ func (l *Local) MergeRooms(ctx context.Context, seq uint64, mapID int, ids []int
 }
 
 func (s *server) handleRoomsMerge(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST only"})
-		return
-	}
 	var body struct {
 		Rooms []int `json:"rooms"`
 	}
-	if err := decodeJSON(w, r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json"})
+	if !postJSON(w, r, &body) {
 		return
 	}
 	if len(body.Rooms) < 2 {
@@ -625,7 +585,7 @@ func (s *server) handleRoomsMerge(w http.ResponseWriter, r *http.Request) {
 	}
 	known, err := readRoomDetails()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	have := map[int]bool{}
@@ -644,7 +604,7 @@ func (s *server) handleRoomsMerge(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	if err := s.local.MergeRooms(ctx, s.nextSeq(), known.MapID, body.Rooms); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	// Merging rewrites the room map, not just a name, so give it longer.
@@ -708,7 +668,7 @@ func (s *server) handleMapRevert(w http.ResponseWriter, r *http.Request) {
 		mapID = v.ID
 	}
 	if err := s.local.RevertEdit(ctx, s.nextSeq(), mapID, kind); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	select {
@@ -743,16 +703,11 @@ func (l *Local) DivideRoom(ctx context.Context, seq uint64, mapID, roomID int, p
 }
 
 func (s *server) handleRoomDivide(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST only"})
-		return
-	}
 	var body struct {
 		Room   int         `json:"room"`
 		Points []ZonePoint `json:"points"`
 	}
-	if err := decodeJSON(w, r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json"})
+	if !postJSON(w, r, &body) {
 		return
 	}
 	if len(body.Points) != 2 {
@@ -763,7 +718,7 @@ func (s *server) handleRoomDivide(w http.ResponseWriter, r *http.Request) {
 	}
 	known, err := readRoomDetails()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	found := false
@@ -782,7 +737,7 @@ func (s *server) handleRoomDivide(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 	if err := s.local.DivideRoom(ctx, s.nextSeq(), known.MapID, body.Room, body.Points); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	select {

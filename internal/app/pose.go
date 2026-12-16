@@ -165,7 +165,7 @@ func (s *server) handlePose(w http.ResponseWriter, r *http.Request) {
 	s.local.PoseDemand()
 	frame, err := readMapFrame()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	out := map[string]any{"ok": true, "frame": frame}
