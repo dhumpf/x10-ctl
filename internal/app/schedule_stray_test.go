@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A backup copy left in the schedule dir is not inert. robotapp loads every
@@ -71,7 +72,7 @@ func TestQuarantineMovesStraysAndKeepsSlots(t *testing.T) {
 		"schedule_clean_2.yaml.pre-timertest-20260817": strayJuly,
 	})
 
-	moved, err := quarantineStraySchedules(nil)
+	moved, err := quarantineStraySchedules([]string{"schedule_clean_2.yaml.pre-timertest-20260817"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +88,7 @@ func TestQuarantineMovesStraysAndKeepsSlots(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(scheduleDir, "schedule_clean_1.yaml")); err != nil {
 		t.Fatalf("slot file moved: %v", err)
 	}
-	again, err := quarantineStraySchedules(nil)
+	again, err := quarantineStraySchedules([]string{"schedule_clean_2.yaml.pre-timertest-20260817"})
 	if err != nil || len(again) != 0 {
 		t.Fatalf("second run should be a no-op, got %v %v", again, err)
 	}
@@ -109,8 +110,17 @@ func TestStrayScheduleTimersReadsIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].ID != 2 || got[0].File != "schedule_clean_2.yaml.pre-timertest-20260817" {
+	var withID []strayTimer
+	for _, st := range got {
+		if st.ID > 0 {
+			withID = append(withID, st)
+		}
+	}
+	if len(withID) != 1 || withID[0].ID != 2 || withID[0].File != "schedule_clean_2.yaml.pre-timertest-20260817" {
 		t.Fatalf("want the July backup as id 2, got %+v", got)
+	}
+	if len(got) != 3 {
+		t.Fatalf("want the id-less strays listed too, so quarantine moves them, got %+v", got)
 	}
 }
 
@@ -192,9 +202,6 @@ func TestDisarmSplitsUnansweredAndRefused(t *testing.T) {
 	if len(res.Refused) != 1 || res.Refused[0] != 5 {
 		t.Errorf("refused: %v", res.Refused)
 	}
-	if keep := unresolvedFiles([]strayTimer{{File: "r", ID: 5}}, res); keep["r"] {
-		t.Error("a refused stray stays for a retry that cannot change it")
-	}
 	if len(res.Disarmed) != 1 || res.Disarmed[0] != 6 {
 		t.Errorf("disarmed: %v", res.Disarmed)
 	}
@@ -212,25 +219,31 @@ func TestDisarmStopsAtDeadline(t *testing.T) {
 	}
 }
 
-// A stray whose delete did not land stays in place, so the next start retries
-// it. Resolved strays and id-less files move.
-func TestQuarantineKeepsUnresolvedStrays(t *testing.T) {
+// Quarantine moves only the names it is given, and skips one that is gone.
+// Files that discovery did not classify stay where they are.
+func TestQuarantineMovesOnlyNamedStrays(t *testing.T) {
 	scheduleFixture(t, map[string]string{
 		"schedule_clean_1.yaml": slot1,
 		"a.bak":                 strayJuly,
-		"b.bak":                 strayJuly,
+		"late.bak":              strayJuly,
 	})
-	strays := []strayTimer{{File: "a.bak", ID: 4}, {File: "b.bak", ID: 5}}
-	keep := unresolvedFiles(strays, disarmResult{Disarmed: []int{4}, Unconfirmed: []int{5}})
-	moved, err := quarantineStraySchedules(keep)
-	if err != nil {
-		t.Fatal(err)
+	moved, err := quarantineStraySchedules([]string{"a.bak", "gone.bak"})
+	if err != nil || len(moved) != 1 || moved[0] != "a.bak" {
+		t.Fatalf("want only a.bak moved, got %v %v", moved, err)
 	}
-	if len(moved) != 1 || moved[0] != "a.bak" {
-		t.Fatalf("want only a.bak moved, got %v", moved)
+	if _, err := os.Stat(filepath.Join(scheduleDir, "late.bak")); err != nil {
+		t.Fatalf("unclassified file moved: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(scheduleDir, "b.bak")); err != nil {
-		t.Fatalf("unresolved stray moved: %v", err)
+}
+
+// A slot can take the id between the scan and the DELETE. del reports that,
+// and the id is kept, not deleted and not failed.
+func TestDisarmKeepsIDTakenBeforeTheSend(t *testing.T) {
+	scheduleFixture(t, map[string]string{})
+	del := func(context.Context, uint64) (bool, bool, error) { return false, false, errSlotTaken }
+	res := disarmStrayTimers(context.Background(), []strayTimer{{ID: 4}}, del)
+	if len(res.Kept) != 1 || len(res.Failed) != 0 || res.Err != nil {
+		t.Fatalf("want id 4 kept, got %+v", res)
 	}
 }
 
@@ -256,15 +269,13 @@ func TestUnreadStrayIsKept(t *testing.T) {
 		t.Fatalf("want x.bak listed as unread, got %+v %v", strays, err)
 	}
 	var sent []uint64
-	res := disarmStrayTimers(context.Background(), strays, okDel(&sent))
+	disarmStrayTimers(context.Background(), strays, okDel(&sent))
 	if len(sent) != 0 {
 		t.Fatalf("DELETE sent for an unknown id: %v", sent)
 	}
-	for _, keep := range []map[string]bool{strayFiles(strays), unresolvedFiles(strays, res), unreadFiles(strays)} {
-		moved, err := quarantineStraySchedules(keep)
-		if err != nil || len(moved) != 0 {
-			t.Fatalf("unread stray moved: %v %v", moved, err)
-		}
+	quarantineStrays(strays)
+	if _, err := os.Lstat(filepath.Join(scheduleDir, "x.bak")); err != nil {
+		t.Fatalf("unread stray moved: %v", err)
 	}
 }
 
@@ -275,5 +286,32 @@ func TestUnparsedStrayIDIsUnread(t *testing.T) {
 	strays, err := strayScheduleTimers()
 	if err != nil || len(strays) != 1 || !strays[0].Unread {
 		t.Fatalf("want y.bak unread, got %+v %v", strays, err)
+	}
+}
+
+// The check runs under the slot and before anything is sent: a failing check
+// returns its error and the send never happens (local is nil here).
+func TestSendTimerIfCheckStopsTheSend(t *testing.T) {
+	s := &server{addSem: make(chan struct{}, 1)}
+	_, _, err := s.sendTimerIf(context.Background(), timerDelete, timerByID(4), func() error { return errSlotTaken })
+	if !errors.Is(err, errSlotTaken) {
+		t.Fatalf("got %v, want errSlotTaken", err)
+	}
+	if len(s.addSem) != 0 {
+		t.Fatal("slot not released")
+	}
+}
+
+// Right after an ADD its slot file may not exist yet, so the cleanup waits.
+func TestAddSettling(t *testing.T) {
+	now := time.Now()
+	if addSettling(0, now) {
+		t.Error("no ADD yet, nothing to wait for")
+	}
+	if !addSettling(now.Add(-time.Second).UnixNano(), now) {
+		t.Error("ADD 1 s ago: must wait")
+	}
+	if addSettling(now.Add(-5*time.Second).UnixNano(), now) {
+		t.Error("ADD 5 s ago: settled")
 	}
 }

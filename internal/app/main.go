@@ -96,9 +96,13 @@ func Run() {
 	flag.Parse()
 
 	// robotapp arms every file in the schedule dir, backup copies included.
+	// The ids are read first: once moved, nothing on disk says which timer is
+	// armed. With no complete listing, nothing moves.
 	strays, err := strayScheduleTimers()
 	if err != nil {
-		log.Printf("schedule: read strays: %v", err)
+		log.Printf("schedule: read strays, nothing moved: %v", err)
+	} else {
+		quarantineStrays(strays)
 	}
 
 	c := client.NewClient(*host, *port, *sn, *uid, *timeout)
@@ -183,14 +187,8 @@ func Run() {
 		go s.laser.Sweep(stop)
 		go s.camera.Sweep(stop)
 	}
-	// A stray with an id stays until its DELETE lands, so a failed send is
-	// retried at the next start. Off the bus nothing can disarm it: move all
-	// but the unread ones, which a later start may still read.
 	if len(strays) > 0 && local.Available() {
-		quarantineLogged(strayFiles(strays))
 		go s.disarmStrays(strays)
-	} else {
-		quarantineLogged(unreadFiles(strays))
 	}
 
 	if *haOn {

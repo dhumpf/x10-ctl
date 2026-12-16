@@ -162,14 +162,13 @@ func (s *server) handleRoomClean(w http.ResponseWriter, r *http.Request) {
 		}
 		body.MapID = uint64(meta.ID)
 	}
-	asked := int(body.CleanTimes)
 	if body.CleanTimes == 0 {
 		body.CleanTimes = 1
 	}
 
 	// Parameters first, then the start. The robot persists DP 170, so each
 	// room goes out with its own stored values. See roomCleanParams.
-	s.sendRoomCleanParams(body.MapID, body.Rooms, asked)
+	s.sendRoomCleanParams(body.MapID, body.Rooms)
 
 	param := roomsParam(body.Rooms, body.MapID, body.CleanTimes)
 	via, err := s.modeCtrlParam(r, dp.MethodRoomClean, param)
@@ -186,8 +185,8 @@ func (s *server) handleRoomClean(w http.ResponseWriter, r *http.Request) {
 // roomCleanParams builds the DP 170 rooms for a room clean. A room with
 // stored per-room values keeps them, because the robot persists what is sent.
 // A room without any gets the global settings, and a room with neither is
-// left out. cleanTimes > 0 is the caller's choice for this run and wins.
-func roomCleanParams(rooms []int, stored *RoomsView, set *CleanSettings, cleanTimes int) []cloud.RoomParam {
+// left out. The run's own repeat count is not part of it, see sendRoomCleanParams.
+func roomCleanParams(rooms []int, stored *RoomsView, set *CleanSettings) []cloud.RoomParam {
 	own := map[int]*RoomParams{}
 	if stored != nil {
 		for _, r := range stored.Rooms {
@@ -221,9 +220,6 @@ func roomCleanParams(rooms []int, stored *RoomsView, set *CleanSettings, cleanTi
 		} else {
 			continue
 		}
-		if cleanTimes > 0 {
-			p.CleanTimes = cleanTimes
-		}
 		out = append(out, p)
 	}
 	return out
@@ -233,19 +229,21 @@ func roomCleanParams(rooms []int, stored *RoomsView, set *CleanSettings, cleanTi
 // the live map. For any other map, or with the live map unknown, nothing is
 // sent: the robot persists DP 170, so global values would overwrite that
 // map's own.
-func cleanParamsForMap(mapID, liveID uint64, liveKnown bool, rooms []int, stored *RoomsView, set *CleanSettings, cleanTimes int) []cloud.RoomParam {
+func cleanParamsForMap(mapID, liveID uint64, liveKnown bool, rooms []int, stored *RoomsView, set *CleanSettings) []cloud.RoomParam {
 	if !liveKnown || mapID != liveID {
 		return nil
 	}
 	if stored != nil && uint64(stored.MapID) != mapID {
 		return nil
 	}
-	return roomCleanParams(rooms, stored, set, cleanTimes)
+	return roomCleanParams(rooms, stored, set)
 }
 
 // sendRoomCleanParams reads both sources and sends DP 170. A failure is
 // logged only: a clean with stale parameters still cleans.
-func (s *server) sendRoomCleanParams(mapID uint64, rooms []int, cleanTimes int) {
+// The run's own repeat count goes only in the start command: DP 170 persists,
+// so a count sent here would become the room's default.
+func (s *server) sendRoomCleanParams(mapID uint64, rooms []int) {
 	stored, err := readRoomDetails()
 	if err != nil {
 		stored = nil
@@ -255,7 +253,7 @@ func (s *server) sendRoomCleanParams(mapID uint64, rooms []int, cleanTimes int) 
 		set = nil
 	}
 	live, err := currentMapID()
-	rp := cleanParamsForMap(mapID, uint64(live), err == nil && live > 0, rooms, stored, set, cleanTimes)
+	rp := cleanParamsForMap(mapID, uint64(live), err == nil && live > 0, rooms, stored, set)
 	if len(rp) == 0 {
 		return
 	}

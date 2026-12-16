@@ -589,7 +589,19 @@ func (s *server) disarmStrays(strays []strayTimer) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	del := func(ctx context.Context, id uint64) (bool, bool, error) {
-		return s.sendTimer(ctx, timerDelete, timerByID(id))
+		return s.sendTimerIf(ctx, timerDelete, timerByID(id), func() error {
+			if addSettling(s.lastAdd.Load(), time.Now()) {
+				return errSlotTaken
+			}
+			live, err := slotScheduleIDs()
+			if err != nil {
+				return err
+			}
+			if live[int(id)] {
+				return errSlotTaken
+			}
+			return nil
+		})
 	}
 	res := disarmStrayTimers(ctx, strays, del)
 	if len(res.Disarmed) > 0 {
@@ -599,10 +611,9 @@ func (s *server) disarmStrays(strays []strayTimer) {
 		log.Printf("schedule: stray id(s) %v share a live slot id, armed until the next reboot", res.Kept)
 	}
 	if len(res.Unconfirmed) > 0 {
-		log.Printf("schedule: DELETE sent for stray id(s) %v, no answer", res.Unconfirmed)
+		log.Printf("schedule: DELETE sent for stray id(s) %v, no answer, armed until the next reboot if it did not land", res.Unconfirmed)
 	}
 	if res.Err != nil {
 		log.Printf("schedule: disarm strays: %v", res.Err)
 	}
-	quarantineLogged(unresolvedFiles(strays, res))
 }

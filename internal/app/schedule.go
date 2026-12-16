@@ -29,6 +29,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -37,6 +38,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // var, not const, so the tests can point them at a temp dir.
@@ -145,23 +147,20 @@ func strayScheduleFiles() ([]string, error) {
 	return out, nil
 }
 
-// quarantineStraySchedules moves strays into scheduleQuarantine, except the
-// files in keep. robotapp reads the directory once at boot, so the move only
-// fixes the boot after. disarmStrayTimers stops the running one.
-func quarantineStraySchedules(keep map[string]bool) ([]string, error) {
-	strays, err := strayScheduleFiles()
-	if err != nil || len(strays) == 0 {
-		return nil, err
-	}
+// quarantineStraySchedules moves the named strays into scheduleQuarantine.
+// robotapp reads the directory once at boot, so the move only fixes the boot
+// after. disarmStrayTimers stops the running one. A name gone by now is skipped.
+func quarantineStraySchedules(names []string) ([]string, error) {
 	var moved []string
-	for _, name := range strays {
-		if keep[name] {
+	for _, name := range names {
+		src := filepath.Join(scheduleDir, name)
+		if _, err := os.Lstat(src); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err := os.MkdirAll(scheduleQuarantine, 0o700); err != nil {
 			return moved, err
 		}
-		if err := os.Rename(filepath.Join(scheduleDir, name), filepath.Join(scheduleQuarantine, name)); err != nil {
+		if err := os.Rename(src, filepath.Join(scheduleQuarantine, name)); err != nil {
 			return moved, err
 		}
 		moved = append(moved, name)
@@ -169,9 +168,18 @@ func quarantineStraySchedules(keep map[string]bool) ([]string, error) {
 	return moved, nil
 }
 
-// quarantineLogged runs quarantineStraySchedules and logs the result.
-func quarantineLogged(keep map[string]bool) {
-	moved, err := quarantineStraySchedules(keep)
+// quarantineStrays moves every classified stray except the unread ones, whose
+// id is unknown, and logs the result.
+func quarantineStrays(strays []strayTimer) {
+	var move, kept []string
+	for _, st := range strays {
+		if st.Unread {
+			kept = append(kept, st.File)
+		} else {
+			move = append(move, st.File)
+		}
+	}
+	moved, err := quarantineStraySchedules(move)
 	if err != nil {
 		log.Printf("schedule: quarantine failed: %v", err)
 	}
@@ -179,14 +187,9 @@ func quarantineLogged(keep map[string]bool) {
 		log.Printf("schedule: moved %d stray file(s) to %s: %s - armed until the next reboot",
 			len(moved), scheduleQuarantine, strings.Join(moved, ", "))
 	}
-	if len(keep) > 0 {
-		names := make([]string, 0, len(keep))
-		for n := range keep {
-			names = append(names, n)
-		}
-		sort.Strings(names)
-		log.Printf("schedule: stray file(s) left in %s for a retry at the next start, move by hand once disarmed: %s",
-			scheduleDir, strings.Join(names, ", "))
+	if len(kept) > 0 {
+		log.Printf("schedule: stray file(s) in %s could not be read, left in place, check by hand: %s",
+			scheduleDir, strings.Join(kept, ", "))
 	}
 }
 
@@ -194,8 +197,8 @@ func quarantineLogged(keep map[string]bool) {
 type strayTimer struct {
 	File string
 	ID   int
-	// Unread is a file that could not be read, so its id is unknown. It is
-	// never moved: the next start may read it and disarm it.
+	// ID 0 is a file with no schedule id. Unread is a file that could not be
+	// read, so its id is unknown: it is never moved.
 	Unread bool
 }
 
@@ -220,7 +223,7 @@ func strayScheduleTimers() ([]strayTimer, error) {
 			continue
 		}
 		if err != nil || id <= 0 {
-			continue
+			id = 0
 		}
 		out = append(out, strayTimer{File: name, ID: id})
 	}
@@ -250,18 +253,26 @@ func slotScheduleIDs() (map[int]bool, error) {
 	return ids, nil
 }
 
-// disarmResult sorts the stray ids by outcome. Failed (not sent) and
-// Unconfirmed (no answer) are not known to be gone, so their files stay for a
-// retry at the next start. Refused cannot change on a retry, so it moves.
+// disarmResult sorts the stray ids by outcome. Each id gets one DELETE: the
+// files are already moved, so nothing retries at the next start.
 type disarmResult struct {
 	Disarmed, Kept, Unconfirmed, Refused, Failed []int
 	Err                                          error
 }
 
+// addSettling is true for 3 s after an ADD went out at lastAdd (unix ns):
+// its slot file may not be on disk yet, so any id may be the new schedule's.
+func addSettling(lastAdd int64, now time.Time) bool {
+	return lastAdd != 0 && now.Sub(time.Unix(0, lastAdd)) < 3*time.Second
+}
+
+// errSlotTaken is a stray id that a slot holds by the time its DELETE goes out.
+var errSlotTaken = errors.New("a slot holds this id now")
+
 // disarmStrayTimers sends DELETE for each stray id, so the running boot stops
-// firing it. An id a slot file also holds is kept: DELETE goes by id, and
-// would take the real schedule with it. Those stay armed until a reboot.
-// del reports whether the robot accepted (success) and answered at all.
+// firing it. An id a slot file holds is kept: DELETE goes by id, and would take
+// the real schedule with it. del checks the slots again right before it sends,
+// under the timer slot, and returns errSlotTaken when one holds the id by then.
 func disarmStrayTimers(ctx context.Context, strays []strayTimer,
 	del func(context.Context, uint64) (success, answered bool, err error)) disarmResult {
 	var res disarmResult
@@ -292,6 +303,8 @@ func disarmStrayTimers(ctx context.Context, strays []strayTimer,
 		}
 		success, answered, err := del(ctx, uint64(id))
 		switch {
+		case errors.Is(err, errSlotTaken):
+			res.Kept = append(res.Kept, id)
 		case err != nil:
 			res.Failed = append(res.Failed, id)
 			errs = append(errs, fmt.Errorf("delete %d: %w", id, err))
@@ -306,41 +319,6 @@ func disarmStrayTimers(ctx context.Context, strays []strayTimer,
 	}
 	res.Err = errors.Join(errs...)
 	return res
-}
-
-// unresolvedFiles names the stray files whose id is not known to be gone.
-func unresolvedFiles(strays []strayTimer, res disarmResult) map[string]bool {
-	open := map[int]bool{}
-	for _, id := range append(append([]int{}, res.Failed...), res.Unconfirmed...) {
-		open[id] = true
-	}
-	keep := unreadFiles(strays)
-	for _, st := range strays {
-		if st.ID > 0 && open[st.ID] {
-			keep[st.File] = true
-		}
-	}
-	return keep
-}
-
-// unreadFiles names the stray files whose id could not be read.
-func unreadFiles(strays []strayTimer) map[string]bool {
-	keep := map[string]bool{}
-	for _, st := range strays {
-		if st.Unread {
-			keep[st.File] = true
-		}
-	}
-	return keep
-}
-
-// strayFiles names the stray files that carry an id or could not be read.
-func strayFiles(strays []strayTimer) map[string]bool {
-	keep := map[string]bool{}
-	for _, st := range strays {
-		keep[st.File] = true
-	}
-	return keep
 }
 
 var errTimerRefused = errors.New("the robot refused it")

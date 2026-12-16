@@ -227,6 +227,12 @@ func snapshotReply(ctx context.Context, read func() ([]byte, error)) ([]byte, er
 // 2 s the slot goes back with the reply still outstanding. answered reports
 // whether the robot replied in time, success whether it accepted.
 func (s *server) sendTimer(ctx context.Context, method uint64, payload []byte) (success, answered bool, err error) {
+	return s.sendTimerIf(ctx, method, payload, nil)
+}
+
+// sendTimerIf is sendTimer with a check that runs under the slot, right before
+// the send. A check error stops the send and is returned.
+func (s *server) sendTimerIf(ctx context.Context, method uint64, payload []byte, check func() error) (success, answered bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return false, false, err
 	}
@@ -235,6 +241,11 @@ func (s *server) sendTimer(ctx context.Context, method uint64, payload []byte) (
 		return false, false, err
 	}
 	defer release()
+	if check != nil {
+		if err := check(); err != nil {
+			return false, false, err
+		}
+	}
 	read := func() ([]byte, error) { return mdsNewest(mdsTimerResponse) }
 	before, err := snapshotReply(ctx, read)
 	if err != nil {
@@ -263,6 +274,7 @@ func (s *server) sendAdd(ctx context.Context, rec *ScheduleFull) (success, answe
 		return false, false, fmt.Errorf("not sent, reply channel unreadable: %w", err)
 	}
 	seq := s.nextSeq()
+	s.lastAdd.Store(time.Now().UnixNano())
 	if err := s.local.Timer(ctx, timerAdd, seq, encodeTimerInfo(rec)); err != nil {
 		return false, false, err
 	}

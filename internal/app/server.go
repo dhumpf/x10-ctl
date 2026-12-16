@@ -40,6 +40,9 @@ type server struct {
 	// depend on a broker client existing just to get a number.
 	seq    atomic.Uint64
 	addSem chan struct{} // one TimerRequest in flight, see timerSlot
+	// lastAdd is when the last ADD went out (unix ns). Its slot file lands a
+	// moment after the reply, so the stray cleanup waits that out.
+	lastAdd atomic.Int64
 
 	// Clean type in force before hand-driving forced SWEEP_ONLY, so leaving
 	// manual mode does not reconfigure the next scheduled clean.
