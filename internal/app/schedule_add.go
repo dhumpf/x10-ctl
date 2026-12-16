@@ -23,7 +23,9 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"time"
 
@@ -198,6 +200,48 @@ func (s *server) timerSlot(ctx context.Context) (release func(), err error) {
 	}
 }
 
+// errMDSEmpty is a channel that exists but holds no record yet.
+var errMDSEmpty = errors.New("no record yet")
+
+// snapshotReply reads the newest reply before a send. A torn read is retried.
+// A channel that does not exist yet is empty. Any other failure leaves the
+// snapshot unknown, and the caller must not send.
+func snapshotReply(read func() ([]byte, error)) ([]byte, error) {
+	b, err := read()
+	for i := 0; err != nil && i < 3; i++ {
+		time.Sleep(50 * time.Millisecond)
+		b, err = read()
+	}
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errMDSEmpty) {
+		return nil, nil
+	}
+	return b, err
+}
+
+// sendTimer sends a delete, open, close or modify and keeps the slot until
+// the reply to its own seq lands, at most 2 s. That narrows, but cannot close,
+// the window for a late reply to push an ADD refusal off the channel: after
+// 2 s the slot goes back with the reply still outstanding. answered reports
+// whether the robot replied in time.
+func (s *server) sendTimer(ctx context.Context, method uint64, payload []byte) (answered bool, err error) {
+	release, err := s.timerSlot(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	read := func() ([]byte, error) { return mdsNewest(mdsTimerResponse) }
+	before, err := snapshotReply(read)
+	if err != nil {
+		return false, fmt.Errorf("not sent, reply channel unreadable: %w", err)
+	}
+	seq := s.nextSeq()
+	if err := s.local.Timer(ctx, method, seq, payload); err != nil {
+		return false, err
+	}
+	_, answered = awaitTimerResult(ctx, read, before, seq, 2*time.Second)
+	return answered, nil
+}
+
 // sendAdd sends one ADD and waits for its answer. One add at a time: the
 // channel keeps only the newest reply. before is read first, and a read error
 // there means no reply exists yet, so nothing stale can match.
@@ -208,10 +252,9 @@ func (s *server) sendAdd(ctx context.Context, rec *ScheduleFull) (success, answe
 	}
 	defer release()
 	read := func() ([]byte, error) { return mdsNewest(mdsTimerResponse) }
-	before, err := read()
-	for i := 0; err != nil && i < 3; i++ { // a torn read is retried
-		time.Sleep(50 * time.Millisecond)
-		before, err = read()
+	before, err := snapshotReply(read)
+	if err != nil {
+		return false, false, fmt.Errorf("not sent, reply channel unreadable: %w", err)
 	}
 	seq := s.nextSeq()
 	if err := s.local.Timer(ctx, timerAdd, seq, encodeTimerInfo(rec)); err != nil {

@@ -74,11 +74,14 @@ func mdsNewest(channel string) ([]byte, error) {
 	for try := 0; try < 4; try++ {
 		off := int(binary.LittleEndian.Uint32(hdr[mdsOffNewest:]))
 		if off < 0 || off+4 > ring {
-			return nil, fmt.Errorf("mds %s: no record yet", channel)
+			return nil, fmt.Errorf("mds %s: %w", channel, errMDSEmpty)
 		}
 		frame := unsafe.Slice((*byte)(unsafe.Pointer(addr+uintptr(mdsHdrLen+off))), 4)
 		n := int(binary.LittleEndian.Uint32(frame))
-		if n <= 0 || off+4+n > ring {
+		if n == 0 {
+			return nil, fmt.Errorf("mds %s: %w", channel, errMDSEmpty)
+		}
+		if n < 0 || off+4+n > ring {
 			return nil, fmt.Errorf("mds %s: implausible record length %d at %d", channel, n, off)
 		}
 		buf := make([]byte, n)

@@ -184,13 +184,7 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	release, err := s.timerSlot(ctx)
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	err = s.local.Timer(ctx, method, s.nextSeq(), timer)
-	release()
+	answered, err := s.sendTimer(ctx, method, timer)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -204,6 +198,9 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	sch, err := readSchedules()
 	out := map[string]any{"ok": true, "action": body.Action, "id": body.ID, "bus": "local"}
+	if !answered {
+		out["warning"] = "sent, but the robot did not answer in time"
+	}
 	if err == nil {
 		out["schedules"] = sch
 	} else {
@@ -397,13 +394,7 @@ func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	release, err := s.timerSlot(ctx)
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	err = s.local.Timer(ctx, timerModify, s.nextSeq(), encodeTimerInfo(cur))
-	release()
+	answered, err := s.sendTimer(ctx, timerModify, encodeTimerInfo(cur))
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -418,7 +409,11 @@ func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		after = nil
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bus": "local", "schedule": after})
+	reply := map[string]any{"ok": true, "bus": "local", "schedule": after}
+	if !answered {
+		reply["warning"] = "sent, but the robot did not answer in time"
+	}
+	writeJSON(w, http.StatusOK, reply)
 }
 
 // --- reading schedules back off the bus
