@@ -193,14 +193,15 @@ func (l *Local) StationStatus(ctx context.Context) (StationState, error) {
 // succeeds and `control` always logs "clean processing", so without this the UI
 // reported a cheerful ok for a dock that did nothing at all.
 func (s *server) station(ctx context.Context, action string) (string, error) {
+	lb := s.localBus()
 	// The publish always succeeds and control always logs "clean processing",
 	// so without this the UI reported a cheerful ok for a dock that did nothing.
 	//
 	// A mop dry owns the dock and pre-empts this. Stopping the dry does not
 	// help: `peripherals` re-issues DRY with the remaining duration inside the
 	// same second, observed at 5867 s, and run_status never leaves 4.
-	if action == "dust" && s.local.Available() && !s.noLocalCtl {
-		if st, err := s.local.StationStatus(ctx); err == nil && st.Valid {
+	if action == "dust" && lb.Available() && !s.noLocalCtl {
+		if st, err := lb.StationStatus(ctx); err == nil && st.Valid {
 			if st.Work != 0 {
 				return "", fmt.Errorf("the dock is busy (work %d) - a mop dry holds it for up "+
 					"to two hours and restarts itself if stopped. Empty once it finishes, or "+
@@ -214,8 +215,9 @@ func (s *server) station(ctx context.Context, action string) (string, error) {
 }
 
 func (s *server) stationSend(ctx context.Context, action string) (string, error) {
-	if code, ok := busStationActions[action]; ok && s.local.Available() && !s.noLocalCtl {
-		if err := s.local.StationAction(ctx, code, 0); err == nil {
+	lb, cb := s.localBus(), s.cloudBus()
+	if code, ok := busStationActions[action]; ok && lb.Available() && !s.noLocalCtl {
+		if err := lb.StationAction(ctx, code, 0); err == nil {
 			return "local", nil
 		}
 		log.Printf("station %s: local failed, falling back", action)
@@ -223,10 +225,10 @@ func (s *server) stationSend(ctx context.Context, action string) (string, error)
 	if _, known := dp.StationActions[action]; !known {
 		return "", fmt.Errorf("unknown action %q", action)
 	}
-	if !s.cloud.Ready() {
+	if !cb.Ready() {
 		return "", fmt.Errorf("%s has no bus encoding yet and mqtt is off", action)
 	}
-	return "mqtt", s.cloud.Station(action)
+	return "mqtt", cb.Station(action)
 }
 
 // error_code bits, mapped on hardware 2026-08-07 by pulling and filling each
