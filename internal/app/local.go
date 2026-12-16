@@ -465,6 +465,9 @@ func (l *Local) WorkStatusDetail() (state string, derived bool, ok bool) {
 // ReportedWorkStatus is the raw cached state, before any reconciliation. Shown
 // beside a derived answer so the disagreement is visible rather than hidden.
 func (l *Local) ReportedWorkStatus() (string, bool) {
+	if l == nil {
+		return "", false
+	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return l.workState, l.workState != ""

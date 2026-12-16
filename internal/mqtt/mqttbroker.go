@@ -391,8 +391,10 @@ func loadOrCreateCert(certFile, keyFile string) (tls.Certificate, error) {
 
 // certBase is now, or the plausible floor when the clock is not set yet, so a
 // cert minted at boot is not expired the moment the clock is fixed.
-func certBase() time.Time {
-	if now := time.Now(); now.After(plausibleAfter) {
+func certBase() time.Time { return clampClock(time.Now()) }
+
+func clampClock(now time.Time) time.Time {
+	if now.After(plausibleAfter) {
 		return now
 	}
 	return plausibleAfter

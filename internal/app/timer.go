@@ -89,7 +89,13 @@ func (s *server) scheduleFull(ctx context.Context, id int) (*ScheduleFull, error
 	if s.local.Available() {
 		c, cancel := context.WithTimeout(ctx, 6*time.Second)
 		defer cancel()
-		if all, ierr := s.local.InquireSchedules(c, s.nextSeq()); ierr == nil {
+		release, serr := s.timerSlot(c)
+		if serr != nil {
+			return nil, serr
+		}
+		all, ierr := s.local.InquireSchedules(c, s.nextSeq())
+		release()
+		if ierr == nil {
 			for _, sc := range all {
 				if sc.ID == id {
 					return sc, nil
@@ -178,7 +184,14 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	if err := s.local.Timer(ctx, method, s.nextSeq(), timer); err != nil {
+	release, err := s.timerSlot(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	err = s.local.Timer(ctx, method, s.nextSeq(), timer)
+	release()
+	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -384,7 +397,14 @@ func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	if err := s.local.Timer(ctx, timerModify, s.nextSeq(), encodeTimerInfo(cur)); err != nil {
+	release, err := s.timerSlot(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	err = s.local.Timer(ctx, timerModify, s.nextSeq(), encodeTimerInfo(cur))
+	release()
+	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}

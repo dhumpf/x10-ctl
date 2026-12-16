@@ -181,7 +181,8 @@ type server struct {
 
 	// Command sequence. Used to live on Cloud, which made every bus command
 	// depend on a broker client existing just to get a number.
-	seq atomic.Uint64
+	seq    atomic.Uint64
+	addSem chan struct{} // one TimerRequest in flight, see timerSlot
 
 	// Clean type in force before hand-driving forced SWEEP_ONLY, so leaving
 	// manual mode does not reconfigure the next scheduled clean.
@@ -343,7 +344,7 @@ func Run() {
 		log.Print("local: not on the robot, telemetry and beep stay on the MQTT path")
 	}
 
-	s := &server{client: c, disc: d, cloud: cloud, local: local, noLocalCtl: *noLocalCtl, start: time.Now()}
+	s := &server{client: c, disc: d, cloud: cloud, local: local, noLocalCtl: *noLocalCtl, start: time.Now(), addSem: make(chan struct{}, 1)}
 
 	// The lidar needs about a second after power-on before it reports a full
 	// sweep; the camera is streaming within one frame. Both leases are long
@@ -1462,7 +1463,7 @@ function schAction(body,label){
 function loadSchedules(){
   const ready = roomSetView ? Promise.resolve()
     : fetch('/api/roomsettings').then(r=>r.json())
-        .then(j=>{ if(j.ok) roomSetView=j.view; }).catch(()=>{});
+        .then(j=>{ if(j.ok){ roomSetView=j.view; drawSnRooms(); } }).catch(()=>{});
   ready.then(drawSchedules);
 }
 function drawSchedules(){
@@ -1588,12 +1589,24 @@ function drawSchedules(){
 // The add form is drawn once; redrawing on every list refresh would drop what
 // the user has ticked so far.
 let snDrawn=false;
-function drawNewSchedule(names){
-  if(snDrawn) return;
+const esc=t=>String(t).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+// Rooms follow the map: kept rooms keep their tick, new rooms start ticked.
+function drawSnRooms(){
+  const box=document.getElementById('snRooms'); if(!box) return;
   const rooms=(roomSetView&&roomSetView.rooms)||[];
-  if(!rooms.length){ set('snState','no rooms on the map'); return; }
+  set('snState',rooms.length?'':'no rooms on the map');
+  const was={};
+  box.querySelectorAll('.snroom').forEach(c=>{ was[c.value]=c.checked; });
+  box.innerHTML=rooms.map(r=>
+    '<div class="room"><input type="checkbox" class="snroom" value="'+r.id+'"'
+    +((was[r.id]===undefined||was[r.id])?' checked':'')+'>'
+    +'<span class="swatch" style="background:'+(ROOM_RGB[r.id]||'#888')+'"></span>'
+    +'<span style="flex:1">'+esc(r.name)+'</span></div>').join('');
+}
+function drawNewSchedule(names){
+  drawSnRooms();
+  if(snDrawn||!((roomSetView&&roomSetView.rooms)||[]).length) return;
   snDrawn=true;
-  set('snState','');
   document.getElementById('snDays').innerHTML=DAYS.map((n,i)=>
     '<label class="lbl" style="margin-left:6px"><input type="checkbox" class="sndow" value="'+i+'"> '+n+'</label>').join('');
   const fill=(id,list,def)=>{
@@ -1601,10 +1614,6 @@ function drawNewSchedule(names){
       '<option value="'+i+'"'+(i===def?' selected':'')+'>'+n.replace(/_/g,' ')+'</option>').join('');
   };
   fill('snType',names.clean_type,2); fill('snFan',names.fan,1); fill('snMop',names.mop_water,1);
-  document.getElementById('snRooms').innerHTML=rooms.map(r=>
-    '<div class="room"><input type="checkbox" class="snroom" value="'+r.id+'" checked>'
-    +'<span class="swatch" style="background:'+(ROOM_RGB[r.id]||'#888')+'"></span>'
-    +'<span style="flex:1">'+r.name+'</span></div>').join('');
   const btn=document.getElementById('snAdd');
   btn.onclick=()=>{
     const t=document.getElementById('snTime').value.split(':');
@@ -1965,7 +1974,7 @@ function loadRoomSettings(){
   fetch('/api/roomsettings').then(r=>r.json()).then(j=>{
     const box=document.getElementById('roomSetList'); box.innerHTML='';
     if(!j.ok){ set('roomSetState', j.error||'unavailable'); return; }
-    roomSetNames=j.names; roomSetView=j.view;
+    roomSetNames=j.names; roomSetView=j.view; drawSnRooms();
     set('roomSetState', j.view.map_name+' \u00b7 '+j.view.rooms.length+' rooms');
     document.getElementById('roomCustom').checked=!!j.view.custom_enable;
     j.view.rooms.forEach(rm=>{
@@ -2163,7 +2172,7 @@ function zoneMapEvents(){
         body:JSON.stringify({room:room,points:[a,b]})})
         .then(r=>r.json())
         .then(j=>{ toast(j.ok?'room split':(j.error||'failed'));
-                   if(j.ok){ roomSetView=j.view; drawMap(); } })
+                   if(j.ok){ roomSetView=j.view; drawMap(); drawSnRooms(); } })
         .catch(()=>toast('error'));
       return;
     }
@@ -2185,7 +2194,7 @@ document.getElementById('zoneKind').addEventListener('change',()=>{
   const fill=v=>{ sel.innerHTML=(v.rooms||[]).map(r=>'<option value="'+r.id+'">'+r.name+'</option>').join(''); };
   if(roomSetView) fill(roomSetView);
   else fetch('/api/roomsettings').then(r=>r.json())
-        .then(j=>{ if(j.ok){ roomSetView=j.view; fill(j.view); } }).catch(()=>{});
+        .then(j=>{ if(j.ok){ roomSetView=j.view; fill(j.view); drawSnRooms(); } }).catch(()=>{});
 });
 document.getElementById('zoneUndo').onclick=()=>{
   if(!zoneList||!zoneList.length){ toast('nothing to remove'); return; }

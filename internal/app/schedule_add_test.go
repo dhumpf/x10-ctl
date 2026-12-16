@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -168,5 +169,62 @@ func TestReadSchedulesEmptyIsList(t *testing.T) {
 	}
 	if got == nil {
 		t.Fatal("empty schedule dir gave nil, which encodes as null")
+	}
+}
+
+func timerReply(seq uint64, result uint64) []byte {
+	var res []byte
+	if result != 0 {
+		res = pb.FieldVarint(1, result)
+	}
+	body := append(pb.FieldVarint(1, timerAdd), pb.FieldVarint(2, seq)...)
+	body = append(body, pb.FieldBytes(3, res)...)
+	return pb.FieldBytes(2, body)
+}
+
+// After a restart seq starts at 101 again. The reply left from before the
+// restart carries the same seq and must not count as this request's answer.
+func TestAwaitIgnoresReplyFromBeforeTheSend(t *testing.T) {
+	stale := timerReply(101, 0)
+	read := func() ([]byte, error) { return stale, nil }
+	if _, found := awaitTimerResult(context.Background(), read, stale, 101, 400*time.Millisecond); found {
+		t.Fatal("the reply already there before the send was taken as the answer")
+	}
+
+	fresh := timerReply(101, 1)
+	n := 0
+	read = func() ([]byte, error) {
+		n++
+		if n < 3 {
+			return stale, nil
+		}
+		return fresh, nil
+	}
+	ok, found := awaitTimerResult(context.Background(), read, stale, 101, 2*time.Second)
+	if !found || ok {
+		t.Fatalf("new refusal: found=%v ok=%v, want found and refused", found, ok)
+	}
+}
+
+// Two refusals for the same seq differ in the record header (publisher counter
+// and timestamp, as read from the robot), so a fresh one is never mistaken for
+// the snapshot taken before the send.
+func TestAwaitTakesFreshRefusalWithSameSeq(t *testing.T) {
+	hdr := func(n uint64) []byte {
+		return pb.FieldBytes(1, append(pb.FieldBytes(2, []byte("cloud schedule")), pb.FieldVarint(3, n)...))
+	}
+	stale := append(hdr(1), timerReply(101, 1)...)
+	fresh := append(hdr(2), timerReply(101, 1)...)
+	n := 0
+	read := func() ([]byte, error) {
+		n++
+		if n < 2 {
+			return stale, nil
+		}
+		return fresh, nil
+	}
+	ok, found := awaitTimerResult(context.Background(), read, stale, 101, 2*time.Second)
+	if !found || ok {
+		t.Fatalf("fresh refusal behind an identical body: found=%v ok=%v", found, ok)
 	}
 }

@@ -21,6 +21,7 @@ package app
 // for both schedules this robot ever had.
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -162,10 +163,14 @@ func timerResult(rec []byte, wantSeq uint64) (success, found bool) {
 }
 
 // awaitTimerResult polls the response channel until the robot answers seq.
-func awaitTimerResult(ctx context.Context, seq uint64, within time.Duration) (success, found bool) {
+// before is the newest reply read ahead of the send. seq restarts at 101 with
+// every x10-ctl start, so that reply can carry our seq and is never the answer.
+// A new reply never equals it: the record header carries the publisher's
+// counter and a timestamp.
+func awaitTimerResult(ctx context.Context, read func() ([]byte, error), before []byte, seq uint64, within time.Duration) (success, found bool) {
 	deadline := time.Now().Add(within)
 	for time.Now().Before(deadline) {
-		if rec, err := mdsNewest(mdsTimerResponse); err == nil {
+		if rec, err := read(); err == nil && !bytes.Equal(rec, before) {
 			if ok, got := timerResult(rec, seq); got {
 				return ok, true
 			}
@@ -177,6 +182,43 @@ func awaitTimerResult(ctx context.Context, seq uint64, within time.Duration) (su
 		}
 	}
 	return false, false
+}
+
+// timerSlot takes the one slot every TimerRequest sender shares, because the
+// reply channel keeps only the newest answer. release gives it back.
+func (s *server) timerSlot(ctx context.Context) (release func(), err error) {
+	if s.addSem == nil {
+		return nil, fmt.Errorf("timer slot not set up")
+	}
+	select {
+	case s.addSem <- struct{}{}:
+		return func() { <-s.addSem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// sendAdd sends one ADD and waits for its answer. One add at a time: the
+// channel keeps only the newest reply. before is read first, and a read error
+// there means no reply exists yet, so nothing stale can match.
+func (s *server) sendAdd(ctx context.Context, rec *ScheduleFull) (success, answered bool, err error) {
+	release, err := s.timerSlot(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	defer release()
+	read := func() ([]byte, error) { return mdsNewest(mdsTimerResponse) }
+	before, err := read()
+	for i := 0; err != nil && i < 3; i++ { // a torn read is retried
+		time.Sleep(50 * time.Millisecond)
+		before, err = read()
+	}
+	seq := s.nextSeq()
+	if err := s.local.Timer(ctx, timerAdd, seq, encodeTimerInfo(rec)); err != nil {
+		return false, false, err
+	}
+	success, answered = awaitTimerResult(ctx, read, before, seq, 4*time.Second)
+	return success, answered, nil
 }
 
 func (s *server) scheduleAdd(w http.ResponseWriter, r *http.Request, req scheduleAddRequest) {
@@ -197,13 +239,11 @@ func (s *server) scheduleAdd(w http.ResponseWriter, r *http.Request, req schedul
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	seq := s.nextSeq()
-	if err := s.local.Timer(ctx, timerAdd, seq, encodeTimerInfo(rec)); err != nil {
+	ok, answered, err := s.sendAdd(ctx, rec)
+	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-
-	ok, answered := awaitTimerResult(ctx, seq, 4*time.Second)
 	if answered && !ok {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":    false,

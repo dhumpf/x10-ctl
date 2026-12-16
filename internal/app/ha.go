@@ -691,8 +691,23 @@ func (h *haBridge) setPaused(v bool) {
 
 // A run that ended elsewhere (app stop, finished) leaves the robot docked; the
 // remembered pause is stale then and a resume would do nothing.
+func runOver(l *Local) bool {
+	raw, ok := l.ReportedWorkStatus()
+	if !ok || raw == "paused" {
+		return false
+	}
+	if raw == "docked" {
+		return true
+	}
+	b := l.Battery()
+	return raw == "cleaning" && b.Valid && b.ChargeState > 0 && b.Level >= 100
+}
+
 func (h *haBridge) wasPaused() bool {
-	if st, ok := h.srv.local.WorkStatus(); ok && st == "docked" {
+	// Forget the pause only on evidence the run is over: a raw docked report, or
+	// a stale "cleaning" with the robot full on its dock. A mid-run recharge
+	// stays below full, so it keeps the pause.
+	if h.srv.local.Available() && runOver(h.srv.local) {
 		h.setPaused(false)
 		return false
 	}

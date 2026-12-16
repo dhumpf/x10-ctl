@@ -76,8 +76,17 @@ func TestBrokerConnectedStateAndStaleSession(t *testing.T) {
 	}
 }
 
-func TestCertBaseSurvivesUnsetClock(t *testing.T) {
-	if certBase().Before(plausibleAfter) {
-		t.Fatal("cert base before the plausible floor")
+func TestClampClock(t *testing.T) {
+	after := plausibleAfter.Add(48 * time.Hour)
+	for _, c := range []struct {
+		now, want time.Time
+	}{
+		{time.Unix(0, 0), plausibleAfter},
+		{plausibleAfter, plausibleAfter},
+		{after, after},
+	} {
+		if got := clampClock(c.now); !got.Equal(c.want) {
+			t.Errorf("clampClock(%v) = %v, want %v", c.now, got, c.want)
+		}
 	}
 }
