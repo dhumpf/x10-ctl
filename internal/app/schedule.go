@@ -25,6 +25,8 @@ package app
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -142,8 +144,8 @@ func strayScheduleFiles() ([]string, error) {
 }
 
 // quarantineStraySchedules moves strays into scheduleQuarantine.
-// robotapp reads the directory once at boot, so a stray it already loaded
-// keeps firing until the next reboot - the move only fixes the boot after.
+// robotapp reads the directory once at boot, so the move only fixes the boot
+// after. disarmStrayTimers stops the running one.
 func quarantineStraySchedules() ([]string, error) {
 	strays, err := strayScheduleFiles()
 	if err != nil || len(strays) == 0 {
@@ -161,6 +163,74 @@ func quarantineStraySchedules() ([]string, error) {
 		moved = append(moved, name)
 	}
 	return moved, nil
+}
+
+// strayTimer is a stray file and the schedule id robotapp armed it under.
+type strayTimer struct {
+	File string
+	ID   int
+}
+
+// strayScheduleTimers reads the schedule id out of each stray. Read it before
+// quarantine: once moved, nothing on disk says which timer is still armed.
+func strayScheduleTimers() ([]strayTimer, error) {
+	names, err := strayScheduleFiles()
+	if err != nil {
+		return nil, err
+	}
+	var out []strayTimer
+	for _, name := range names {
+		id, err := scanInt(filepath.Join(scheduleDir, name), "schedule_id")
+		if err != nil || id <= 0 {
+			continue
+		}
+		out = append(out, strayTimer{File: name, ID: id})
+	}
+	return out, nil
+}
+
+// slotScheduleIDs returns the ids the slot files hold.
+func slotScheduleIDs() map[int]bool {
+	ids := map[int]bool{}
+	entries, err := os.ReadDir(scheduleDir)
+	if err != nil {
+		return ids
+	}
+	for _, e := range entries {
+		if e.IsDir() || !scheduleSlotFile.MatchString(e.Name()) {
+			continue
+		}
+		if id, err := scanInt(filepath.Join(scheduleDir, e.Name()), "schedule_id"); err == nil && id > 0 {
+			ids[id] = true
+		}
+	}
+	return ids
+}
+
+// disarmStrayTimers sends DELETE for each stray id, so the running boot stops
+// firing it. An id a slot file also holds is kept: DELETE goes by id, and
+// would take the real schedule with it. Those stay armed until a reboot.
+func disarmStrayTimers(ctx context.Context, strays []strayTimer,
+	del func(context.Context, uint64) error) (disarmed, kept []int, err error) {
+	live := slotScheduleIDs()
+	seen := map[int]bool{}
+	var errs []error
+	for _, st := range strays {
+		if seen[st.ID] {
+			continue
+		}
+		seen[st.ID] = true
+		if live[st.ID] {
+			kept = append(kept, st.ID)
+			continue
+		}
+		if e := del(ctx, uint64(st.ID)); e != nil {
+			errs = append(errs, fmt.Errorf("delete %d: %w", st.ID, e))
+			continue
+		}
+		disarmed = append(disarmed, st.ID)
+	}
+	return disarmed, kept, errors.Join(errs...)
 }
 
 // handleSchedules serves the YAML. Disk is the fresher of the two sources: the

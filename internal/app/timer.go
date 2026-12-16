@@ -31,6 +31,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/dhumpf/x10-ctl/internal/pb"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -614,4 +615,23 @@ func parseTimerCustom(b []byte, s *ScheduleFull) {
 		}
 	}
 	sort.Slice(s.Rooms, func(i, j int) bool { return s.Rooms[i].Order < s.Rooms[j].Order })
+}
+
+// disarmStrays deletes the timers stray schedule files armed at boot.
+func (s *server) disarmStrays(strays []strayTimer) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	del := func(ctx context.Context, id uint64) error {
+		return s.local.Timer(ctx, timerDelete, s.nextSeq(), timerByID(id))
+	}
+	disarmed, kept, err := disarmStrayTimers(ctx, strays, del)
+	if len(disarmed) > 0 {
+		log.Printf("schedule: disarmed stray timer id(s) %v", disarmed)
+	}
+	if len(kept) > 0 {
+		log.Printf("schedule: stray id(s) %v share a live slot id, armed until the next reboot", kept)
+	}
+	if err != nil {
+		log.Printf("schedule: disarm strays: %v", err)
+	}
 }

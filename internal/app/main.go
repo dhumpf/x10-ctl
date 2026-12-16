@@ -277,6 +277,10 @@ func Run() {
 	flag.Parse()
 
 	// robotapp arms every file in the schedule dir, backup copies included.
+	strays, err := strayScheduleTimers()
+	if err != nil {
+		log.Printf("schedule: read strays: %v", err)
+	}
 	if moved, err := quarantineStraySchedules(); err != nil {
 		log.Printf("schedule: quarantine failed: %v", err)
 	} else if len(moved) > 0 {
@@ -365,6 +369,9 @@ func Run() {
 	if local.Available() {
 		go s.laser.Sweep(stop)
 		go s.camera.Sweep(stop)
+	}
+	if len(strays) > 0 && local.Available() {
+		go s.disarmStrays(strays)
 	}
 
 	if *haOn {

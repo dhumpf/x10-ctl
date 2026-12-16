@@ -1,6 +1,9 @@
 package app
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -86,5 +89,69 @@ func TestQuarantineMovesStraysAndKeepsSlots(t *testing.T) {
 	again, err := quarantineStraySchedules()
 	if err != nil || len(again) != 0 {
 		t.Fatalf("second run should be a no-op, got %v %v", again, err)
+	}
+}
+
+// Quarantine only fixes the next boot. The running robotapp keeps the stray
+// armed under its schedule_id, so the id is read before the move and deleted
+// over the bus.
+func TestStrayScheduleTimersReadsIDs(t *testing.T) {
+	scheduleFixture(t, map[string]string{
+		"schedule_clean_1.yaml":                        slot1,
+		"schedule_clean_2.yaml.pre-timertest-20260817": strayJuly,
+		"notes.txt": "no id here\n",
+		// The live backups include a copy of an empty slot. id 0 is no timer.
+		"schedule_clean_0.yaml.pre-timertest-20260817": "schedule_id: 0\nstatus_valid: 0\n",
+	})
+
+	got, err := strayScheduleTimers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != 2 || got[0].File != "schedule_clean_2.yaml.pre-timertest-20260817" {
+		t.Fatalf("want the July backup as id 2, got %+v", got)
+	}
+}
+
+func TestDisarmDeletesOnlyIDsNoSlotHolds(t *testing.T) {
+	// slot 1 is live. A backup of slot 1 shares its id, so deleting it would
+	// delete the real schedule. id 2 has no slot and is safe to delete.
+	scheduleFixture(t, map[string]string{"schedule_clean_1.yaml": slot1})
+	strays := []strayTimer{
+		{File: "schedule_clean_2.yaml.pre-timertest-20260817", ID: 2},
+		{File: "schedule_clean_1.yaml.pre-bitprobe-20260827", ID: 1},
+		{File: "schedule_clean_2.yaml.old", ID: 2},
+	}
+
+	var sent []uint64
+	del := func(_ context.Context, id uint64) error { sent = append(sent, id); return nil }
+	disarmed, kept, err := disarmStrayTimers(context.Background(), strays, del)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 || sent[0] != 2 {
+		t.Fatalf("want exactly one DELETE for id 2, got %v", sent)
+	}
+	if len(disarmed) != 1 || disarmed[0] != 2 {
+		t.Fatalf("want id 2 disarmed, got %v", disarmed)
+	}
+	if len(kept) != 1 || kept[0] != 1 {
+		t.Fatalf("want id 1 kept for its live slot, got %v", kept)
+	}
+}
+
+func TestDisarmReportsBusErrors(t *testing.T) {
+	scheduleFixture(t, map[string]string{})
+	del := func(context.Context, uint64) error { return errors.New("mds_pub down") }
+	disarmed, _, err := disarmStrayTimers(context.Background(), []strayTimer{{ID: 4}, {ID: 5}}, del)
+	if err == nil || len(disarmed) != 0 {
+		t.Fatalf("want an error and nothing disarmed, got %v %v", disarmed, err)
+	}
+}
+
+func TestTimerByIDIsDeleteFrame(t *testing.T) {
+	// TimerInfo { Id id = 1 { value = 1 } } for id 7: 0a 02 08 07.
+	if got := fmt.Sprintf("% x", timerByID(7)); got != "0a 02 08 07" {
+		t.Fatalf("timerByID(7) = %s", got)
 	}
 }
