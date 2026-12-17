@@ -100,10 +100,9 @@ func mdsNewest(channel string) ([]byte, error) {
 // and 15 with no state at all, so the newest record routinely says nothing
 // about what the robot is doing and the answer is a few records back.
 //
-// Walks forward from the start of the ring and stops at the first implausible
-// length, which is where a wrapped ring leaves a torn record. That costs the
-// oldest entries after a wrap and keeps the newest, which is the right way
-// round.
+// Copies the ring, then lets mdsRingRecords find the chain that ends on the
+// newest record. The newest offset is read before and after the copy, as in
+// mdsNewest.
 func mdsRecent(channel string, max int) ([][]byte, error) {
 	key := uintptr(mdsChannelKey(channel))
 	id, _, errno := syscall.Syscall(sysShmget, key, 0, 0666)
@@ -118,33 +117,22 @@ func mdsRecent(channel string, max int) ([][]byte, error) {
 
 	hdr := unsafe.Slice((*byte)(unsafe.Pointer(addr)), mdsHdrLen)
 	ring := int(binary.LittleEndian.Uint32(hdr[mdsOffRing:]))
-	newest := int(binary.LittleEndian.Uint32(hdr[mdsOffNewest:]))
 	if ring <= 0 || ring > 64<<20 {
 		return nil, fmt.Errorf("mds %s: implausible ring size %d", channel, ring)
 	}
-
-	var out [][]byte
-	for off := 0; off+4 <= ring; {
-		n := int(binary.LittleEndian.Uint32(
-			unsafe.Slice((*byte)(unsafe.Pointer(addr+uintptr(mdsHdrLen+off))), 4)))
-		if n <= 0 || off+4+n > ring {
-			break
+	buf := make([]byte, ring)
+	for try := 0; try < 4; try++ {
+		newest := int(binary.LittleEndian.Uint32(hdr[mdsOffNewest:]))
+		copy(buf, unsafe.Slice((*byte)(unsafe.Pointer(addr+mdsHdrLen)), ring))
+		if int(binary.LittleEndian.Uint32(hdr[mdsOffNewest:])) != newest {
+			continue
 		}
-		buf := make([]byte, n)
-		copy(buf, unsafe.Slice((*byte)(unsafe.Pointer(addr+uintptr(mdsHdrLen+off+4))), n))
-		out = append(out, buf)
-		if len(out) > max {
-			out = out[1:]
+		if out := mdsRingRecords(buf, newest, max); len(out) > 0 {
+			return out, nil
 		}
-		if off == newest {
-			break
-		}
-		off += 4 + n
+		return nil, fmt.Errorf("mds %s: no record chain ends at %d", channel, newest)
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("mds %s: no records", channel)
-	}
-	return out, nil
+	return nil, fmt.Errorf("mds %s: ring kept moving under the read", channel)
 }
 
 func mdsAvailable(channel string) bool {
