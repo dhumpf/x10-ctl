@@ -348,7 +348,7 @@ func (s *server) handleManualMode(w http.ResponseWriter, r *http.Request) {
 			s.manualMu.Unlock()
 		}
 		if err := s.local.SetCleanParams(ctx, &CleanSettings{CleanType: &sweepOnly}); err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusOK, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "manual": true, "clean_type": "sweep_only"})

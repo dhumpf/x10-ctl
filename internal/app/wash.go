@@ -142,7 +142,7 @@ func (s *server) handleWash(w http.ResponseWriter, r *http.Request) {
 	respond := func(extra map[string]any) {
 		cur, err := readWashSettings()
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		out := map[string]any{
@@ -176,7 +176,7 @@ func (s *server) handleWash(w http.ResponseWriter, r *http.Request) {
 		}
 		cur, err := readWashSettings()
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		mode, interval, duration := cur.Mode, cur.Interval, cur.Duration
@@ -193,7 +193,7 @@ func (s *server) handleWash(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
 		if err := s.local.SetWash(ctx, mode, interval, duration); err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusOK, err)
 			return
 		}
 		select {

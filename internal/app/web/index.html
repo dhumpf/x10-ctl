@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>eufy X10 - local</title>
+<style>
+__CSS__</style></head><body><main>
+  <h1>eufy X10 Pro Omni</h1>
+  <div class="sub">local control - no cloud</div>
+  <nav id="nav"></nav>
+
+  <section class="page" id="p-home">
+    <div class="card" id="statusCard">
+      <div class="row"><span class="k"><span class="dot" id="dot"></span>Robot</span>
+                       <span class="v" id="s-name">checking...</span></div>
+      <div class="row"><span class="k">Model</span><span class="v" id="s-model">-</span></div>
+      <div class="row"><span class="k">Serial</span><span class="v" id="s-sn">-</span></div>
+      <div class="row"><span class="k">Address</span><span class="v" id="s-host">-</span></div>
+      <div class="row"><span class="k">Battery</span><span class="v" id="s-bat">-</span></div>
+      <div class="row"><span class="k">State</span><span class="v" id="s-state">-</span></div>
+      <div class="row"><span class="k"><span class="dot" id="ldot"></span>Bus</span>
+                       <span class="v" id="s-local">-</span></div>
+      <div class="row"><span class="k"><span class="dot" id="mdot"></span>Robot cloud</span>
+                       <span class="v" id="s-mqtt">-</span></div>
+    </div>
+    <div class="card"><div class="grid" id="btns"></div></div>
+
+    <div class="card">
+      <div class="row"><span class="k">Manual drive</span><span class="v" id="driveState">-</span></div>
+      <div class="note">Hold a direction. Releasing brakes but stays in remote mode, so
+        the next press is instant. Remote mode is remote <em>clean</em> - it runs the mop
+        and fan - so it parks and lifts the mops after 4 s idle, or press &#9632; now.</div>
+      <div class="dpad">
+        <button class="move" data-dir="forward" style="grid-area:u">&#9650;</button>
+        <button class="move" data-dir="left"    style="grid-area:l">&#9664;</button>
+        <button class="move" data-dir="brake"   style="grid-area:c">&#9632;</button>
+        <button class="move" data-dir="right"   style="grid-area:r">&#9654;</button>
+        <button class="move" data-dir="back"    style="grid-area:d">&#9660;</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="page" id="p-cam" hidden>
+    <div class="card">
+      <div class="row"><span class="k">Camera</span>
+        <span class="v"><label class="lbl"><input type="checkbox" id="camLive" checked> live</label></span></div>
+      <div class="row"><span class="k">Frame</span><span class="v" id="camAge">-</span></div>
+      <div class="note">Opening this page asks camera_svc to stream (30 fps) and it stops
+        again about 20 s after you leave. The age is shown because a stopped pipeline
+        leaves its last frame in shared memory, where it looks live.</div>
+      <img id="cam" alt="camera">
+      <div class="row"><span class="k">Light</span>
+        <span class="v"><label class="lbl"><input type="checkbox" id="camLight"> on</label></span></div>
+    </div>
+
+  </section>
+
+  <section class="page" id="p-manual" hidden>
+    <div class="card">
+      <div class="row"><span class="k">Manual mode</span><span class="v" id="manState">off</span></div>
+      <div class="note">Entering forces sweep-only so the mops stay up. The brush still
+        turns - Fan.Suction has no off - and the previous clean type is put back when
+        you leave.</div>
+      <img id="mcam" alt="camera">
+      <div class="row"><span class="k">Light</span>
+        <span class="v"><label class="lbl"><input type="checkbox" id="mLight"> on</label></span></div>
+      <div class="row"><span class="k">Contact</span><span class="v" id="mBump">-</span></div>
+      <div class="row"><span class="k">Ahead</span><span class="v" id="mAhead">-</span></div>
+    </div>
+    <div class="card">
+      <svg id="mlidar" viewBox="-1 -1 2 1.15"></svg>
+      <div class="dpad">
+        <button class="move" data-dir="forward" style="grid-area:u">&#9650;</button>
+        <button class="move" data-dir="left"    style="grid-area:l">&#9664;</button>
+        <button class="move" data-dir="brake"   style="grid-area:c">&#9632;</button>
+        <button class="move" data-dir="right"   style="grid-area:r">&#9654;</button>
+        <button class="move" data-dir="back"    style="grid-area:d">&#9660;</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row"><span class="k">Spot clean</span><span class="v" id="spotState">-</span></div>
+      <div class="note">Cleans where the robot stands. The command carries no coordinate, so
+        the flow is drive it there and press this. With the clean type on sweep and mop it
+        may visit the dock to wet the mops first.</div>
+      <div class="grid">
+        <button class="move full" id="spotGo">Clean this spot <span class="tag">moves</span></button>
+      </div>
+    </div>
+  </section>
+
+  <section class="page" id="p-map" hidden>
+    <div class="card">
+      <div class="row"><span class="k">Map</span><span class="v" id="mapMeta">-</span></div>
+      <div class="tabs" id="mapTabs"></div>
+      <div class="row"><span class="k">Overlay</span>
+        <span class="v"><label class="lbl"><input type="checkbox" id="mapOverlay" checked> dock</label></span></div>
+      <div class="row"><span class="k">Dock</span><span class="v" id="mapDock">-</span></div>
+      <div class="row"><span class="k">Keep-out</span><span class="v" id="mapZones">-</span></div>
+      <div class="row"><span class="k">Draw</span><span class="v">
+        <select id="zoneKind">
+          <option value="">off</option>
+          <option value="forbid">no-go</option>
+          <option value="nomop">no-mop</option>
+          <option value="wall">virtual wall</option>
+          <option value="split">split room</option>
+        </select></span></div>
+      <div class="row" id="splitRow" hidden><span class="k">Split which</span>
+        <span class="v"><select id="splitRoom"></select></span></div>
+      <div class="grid" style="margin-top:8px">
+        <button id="zoneUndo">Remove last</button>
+        <button class="move" id="zoneSave">Save zones</button>
+      </div>
+      <div class="tabs" id="mapFlip"></div>
+      <div style="position:relative;display:inline-block;max-width:100%">
+        <img id="map" class="pix" alt="map" draggable="false">
+        <svg id="mapOv" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none"
+             preserveAspectRatio="none"></svg>
+      </div>
+    </div>
+    <div class="card">
+      <div class="row"><span class="k">Rooms</span><span class="v" id="roomInfo">-</span></div>
+      <div id="roomList"></div>
+      <div class="note">Ticking a room appends it to the run. The number on the left is the
+        order it is sent in, so tick them in the order you want them cleaned - untick and tick
+        again to move a room to the end. The robot is told an explicit order per room, the same
+        field the app sends.</div>
+      <div class="row"><span class="k">Order</span><span class="v" id="roomOrder">none picked</span></div>
+      <div class="grid" style="margin-top:10px">
+        <button class="move full" id="roomGo">Clean selected <span class="tag">moves</span></button>
+      </div>
+    </div>
+  </section>
+
+  <section class="page" id="p-lidar" hidden>
+    <div class="card">
+      <div class="row"><span class="k">Lidar</span>
+        <span class="v"><label class="lbl"><input type="checkbox" id="lidLive" checked> live</label></span></div>
+      <div class="note">Opening this page powers the laser and it spins down again
+        about 20 s after you leave. No cleaning mode, no brushes, no mop.</div>
+      <div class="row"><span class="k">Scan</span><span class="v" id="lidInfo">-</span></div>
+      <svg id="lidar" viewBox="-1 -1 2 2"></svg>
+      <div class="row"><span class="k">Front</span><span class="v">orange spoke</span></div>
+      <div class="grid" style="margin-top:10px">
+        <button id="lidOff">Spin down now</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="page" id="p-sched" hidden>
+    <div class="card">
+      <div class="row"><span class="k">Schedules</span><span class="v" id="schCount">-</span></div>
+      <div class="note" id="schWarn" hidden></div>
+      <div class="note">Times come from the robot's own config; changes go out on
+        app.TimerRequest, the same request API the vendor app uses.</div>
+      <div id="schList"></div>
+    </div>
+    <div class="card">
+      <div class="row"><span class="k">New schedule</span><span class="v" id="snState">-</span></div>
+      <div class="row"><label class="k" for="snTime">Time</label><span class="v"><input type="time" id="snTime" value="09:00"></span></div>
+      <div class="row"><span class="k">Days</span><span class="v" id="snDays"></span></div>
+      <div class="note">No day ticked means once, at the next time it comes round.</div>
+      <div class="row"><label class="k" for="snType">Mode</label><span class="v"><select id="snType"></select></span></div>
+      <div class="row"><label class="k" for="snFan">Suction</label><span class="v"><select id="snFan"></select></span></div>
+      <div class="row"><label class="k" for="snMop">Water</label><span class="v"><select id="snMop"></select></span></div>
+      <div class="note">Rooms are cleaned top to bottom. Reorder them after saving with edit.</div>
+      <div id="snRooms"></div>
+      <div class="grid" style="margin-top:8px"><button id="snAdd">Add schedule</button></div>
+    </div>
+  </section>
+
+  <section class="page" id="p-set" hidden>
+    <div class="card">
+      <div class="row"><span class="k">Cleaning settings</span><span class="v" id="setState">-</span></div>
+      <div class="note">Written to app.CleanSetting on the bus. The robot plays a short
+        voice prompt on every change - that is its own acknowledgement, and it follows
+        the voice volume.</div>
+      <div id="setList"></div>
+    </div>
+
+    <div class="card">
+      <div class="row"><span class="k">Clock</span><span class="v" id="clkState">-</span></div>
+      <div class="note">The robot has no NTP and normally takes its time from the cloud.
+        Setting it here uses this device's clock and writes the RTC, so a reboot keeps it.</div>
+      <div class="row"><span class="k">RTC drift</span><span class="v" id="clkDrift">-</span></div>
+      <div class="grid" style="margin-top:10px">
+        <button class="move full" id="clkSync">Set from this device</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row"><span class="k">Per-room settings</span><span class="v" id="roomSetState">-</span></div>
+      <div class="note">Names commit on Enter or when you click away. Parameters are
+        stored per room but ignored unless <em>custom</em> is on - with it off
+        every room uses the global settings above. Order 0 means "no preference"; the robot
+        picks. Written through MapEditRequest.RoomsCustom.</div>
+      <div class="row"><span class="k">Custom per room</span>
+        <span class="v"><label class="lbl"><input type="checkbox" id="roomCustom"> on</label></span></div>
+      <div id="roomSetList"></div>
+      <div class="grid" style="margin-top:10px">
+        <button class="move full" id="roomSetSave">Save room settings</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row"><span class="k">Merge rooms</span><span class="v" id="mergeState">-</span></div>
+      <div class="note">Tick two or more <em>adjacent</em> rooms. The robot refuses
+        non-adjacent ones. This rewrites the room map and there is no delete - merging
+        is how the count comes down.</div>
+      <div id="mergeList"></div>
+      <div class="grid" style="margin-top:10px">
+        <button class="move full" id="mergeGo">Merge selected <span class="tag">rewrites map</span></button>
+      </div>
+      <div class="grid" style="margin-top:8px">
+        <button id="mapUndo">Undo last map edit</button>
+        <button id="mapDone">Finish editing</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="page" id="p-opts" hidden>
+    <div class="card">
+      <div class="row"><span class="k">Quiet hours</span><span class="v" id="dndState">-</span></div>
+      <div class="note">The window the robot will not start a scheduled clean in, and will
+        not go back to the dock to wash in, because both are loud. Written to
+        app.UndisturbedSetting on the bus - the same setting the app sends as data point 157.
+        The window may wrap midnight.</div>
+      <div class="row"><span class="k">On</span>
+        <span class="v"><label class="lbl"><input type="checkbox" id="dndOn"> enabled</label></span></div>
+      <div class="row"><span class="k">From</span><span class="v"><input type="time" id="dndFrom"></span></div>
+      <div class="row"><span class="k">Until</span><span class="v"><input type="time" id="dndTo"></span></div>
+      <div class="grid" style="margin-top:10px">
+        <button class="move full" id="dndSave">Save quiet hours</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row"><span class="k">Auto empty</span><span class="v" id="dustState">-</span></div>
+      <div class="note">Whether the station empties the bin into the bag on its own after a
+        clean. The <em>Empty dustbin</em> button on the Control page is the one-shot version
+        and is a different thing. A running mop dry blocks both.</div>
+      <div class="row"><span class="k">On</span>
+        <span class="v"><label class="lbl"><input type="checkbox" id="dustOn"> enabled</label></span></div>
+      <div class="row"><span class="k">How often</span><span class="v" id="dustHow">-</span></div>
+      <div class="row"><span class="k">Trigger</span>
+        <span class="v"><select id="dustMode">
+          <option value="0">by task</option><option value="1">by time</option></select></span></div>
+      <div class="row"><span class="k">Every N cleans</span>
+        <span class="v"><input type="number" id="dustTask" min="1" max="100" style="width:80px"></span></div>
+      <div class="row"><span class="k">Or every N minutes</span>
+        <span class="v"><input type="number" id="dustMin" min="0" max="1440" step="10" style="width:80px"></span></div>
+      <div class="grid" style="margin-top:10px">
+        <button class="move full" id="dustSave">Save empty frequency</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row"><span class="k">Mop wash</span><span class="v" id="washState">-</span></div>
+      <div class="note">How often the station backwashes the mop during a run. The interval is
+        minutes when the trigger is by time and square metres when it is by area. Off is not
+        settable from here - use the app.</div>
+      <div class="row"><span class="k">During a run</span><span class="v" id="washMission">-</span></div>
+      <div class="row"><span class="k">Trigger</span>
+        <span class="v"><select id="washMode"><option value="0">by partition</option>
+          <option value="1">by time</option><option value="2">by area</option></select></span></div>
+      <div class="row"><span class="k">Interval</span>
+        <span class="v"><input type="number" id="washInterval" min="1" max="1000" style="width:80px">
+          <span id="washUnit"></span></span></div>
+      <div class="row"><span class="k">Duration</span>
+        <span class="v"><select id="washDur"><option value="0">short</option>
+          <option value="1">medium</option><option value="2">long</option></select></span></div>
+      <div class="grid" style="margin-top:10px">
+        <button class="move full" id="washSave">Save wash frequency</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row"><span class="k">Mop dry</span><span class="v" id="dryState">-</span></div>
+      <div class="note">Runs after a mop clean and owns the dock for up to two hours, which is
+        what blocks an auto empty. Off cannot be encoded on the bus - turn it off in the app.
+        <em>Dry mop</em> on the Control page starts one now.</div>
+      <div class="row"><span class="k">Mode</span>
+        <span class="v"><select id="dryCfg"><option value="1">standard</option>
+          <option value="2">quick</option></select></span></div>
+      <div class="row"><span class="k">Duration</span>
+        <span class="v"><select id="dryDur"><option value="0">short</option>
+          <option value="1">medium</option><option value="2">long</option></select></span></div>
+      <div class="row"><span class="k">Dock</span><span class="v" id="dryDock">-</span></div>
+      <div class="grid" style="margin-top:10px">
+        <button class="move full" id="drySave">Save dry setting</button>
+        <button id="dryStop">Stop the running dry</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row"><span class="k">Off-peak charging</span><span class="v" id="peakState">-</span></div>
+      <div class="note">The window the robot is allowed to charge in, written to
+        app.Unisetting. The window may wrap midnight.</div>
+      <div class="row"><span class="k">On</span>
+        <span class="v"><label class="lbl"><input type="checkbox" id="peakOn"> enabled</label></span></div>
+      <div class="row"><span class="k">From</span><span class="v"><input type="time" id="peakFrom"></span></div>
+      <div class="row"><span class="k">Until</span><span class="v"><input type="time" id="peakTo"></span></div>
+      <div class="grid" style="margin-top:10px">
+        <button class="move full" id="peakSave">Save charging window</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row"><span class="k">Voice volume</span><span class="v" id="volState">-</span></div>
+      <div class="note">Written to app.VoiceSetting on the bus. Most other writes make the
+        robot say something; this is the one that decides how loudly. 0 is silent.</div>
+      <div class="row"><span class="k">Level</span>
+        <span class="v"><input type="range" id="volRange" min="0" max="100" step="5"
+          style="width:150px"> <span id="volNum">-</span></span></div>
+      <div class="grid" style="margin-top:10px">
+        <button class="move full" id="volSave">Set volume</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row"><span class="k">Switches</span><span class="v" id="uniState">-</span></div>
+      <div class="note">Written to app.Unisetting, one field per switch, and only the ones
+        you change are sent. A switch shown as <em>unknown</em> has no key in
+        user_config.yaml, so its current value cannot be read back - it can still be set.</div>
+      <div id="uniList"></div>
+      <div class="row"><span class="k">Dust bag reminder</span>
+        <span class="v"><input type="number" id="uniDust" min="0" step="1000" style="width:110px"></span></div>
+      <div class="grid" style="margin-top:10px">
+        <button class="move full" id="uniDustSave">Save reminder threshold</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row"><span class="k">Consumables</span><span class="v" id="conState">-</span></div>
+      <div class="note">Read-only. Two counters per part: the full life of the part and what
+        is left of it, both in minutes. Nothing here resets anything - a reset that fires by
+        accident cannot be undone.</div>
+      <div id="conList"></div>
+      <div id="conTotals" class="note" style="margin-top:10px"></div>
+    </div>
+  </section>
+
+  <section class="page" id="p-bus" hidden>
+    <div class="card">
+      <div class="row"><span class="k">mds channel</span>
+        <span class="v"><select id="busChan"></select></span></div>
+      <div class="note">The newest record on a channel, decoded as far as the wire allows.
+        There are no field names on this transport, only numbers, so a field is identified by
+        watching which number moves when something changes. Read-only: every read is an
+        SHM_RDONLY attach and nothing here publishes.
+        <b>Records are partial</b> - a channel emits only what changed, and proto3 omits
+        zeros, so an absent field means "not in this record", never "zero".</div>
+      <div class="row"><span class="k">State</span><span class="v" id="busState">-</span></div>
+      <div class="grid" style="margin-top:8px">
+        <button id="busRead">Read newest</button>
+        <label class="lbl"><input type="checkbox" id="busLive"> follow, 1 s</label>
+      </div>
+      <pre id="busOut" style="overflow-x:auto;margin-top:10px"></pre>
+    </div>
+  </section>
+
+  <div id="toast"></div>
+</main><script>
+__JS__</script></body></html>

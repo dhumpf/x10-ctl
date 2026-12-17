@@ -357,7 +357,7 @@ func TestStopIsGohomeNotStopTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := string(src)
-	i := strings.Index(body, `case "stop", "turn_off":`)
+	i := strings.Index(body, `case "stop", "turn_off", "return_to_base":`)
 	if i < 0 {
 		t.Fatal("stop case not found")
 	}

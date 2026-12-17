@@ -164,7 +164,7 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		cur, err := readSettings()
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -214,7 +214,7 @@ func (s *server) handleSettings(w http.ResponseWriter, r *http.Request) {
 
 	via := "local"
 	if err := s.local.SetCleanParams(ctx, &body); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	// cloud_cli rewrites user_config.yaml as part of handling this, so reading

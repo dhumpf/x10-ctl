@@ -21,7 +21,9 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"math/big"
 	"net"
@@ -39,7 +41,6 @@ type BrokerBus struct {
 	mu      sync.RWMutex
 	clients map[*brokerConn]struct{}
 	count   atomic.Uint64
-	since   time.Time
 	lastErr string
 	bound   string // the address actually listening, once serve() is up
 	nextID  atomic.Uint32
@@ -56,12 +57,22 @@ func (b *BrokerBus) Addr() string {
 	return b.addr
 }
 
+// clientID, subs, connected and since are guarded by BrokerBus.mu: the
+// handler goroutine writes them, Publish and Status read them.
 type brokerConn struct {
-	conn     net.Conn
-	w        sync.Mutex // one writer at a time; publishes race with acks
-	clientID string
-	subs     []string
+	conn      net.Conn
+	w         sync.Mutex // one writer at a time; publishes race with acks
+	clientID  string
+	subs      []string
+	connected bool      // CONNACK sent, not just TCP accepted
+	since     time.Time // when the CONNACK went out
 }
+
+// errDisconnect is a client's own DISCONNECT: a normal end, not a fault.
+var errDisconnect = errors.New("client sent DISCONNECT")
+
+// plausibleAfter is the floor for "the clock looks set", as in internal/app.
+var plausibleAfter = time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func NewBrokerBus(addr, certFile, keyFile string, plain bool, OnMsg MsgHandler) (*BrokerBus, error) {
 	b := &BrokerBus{addr: addr, OnMsg: OnMsg, plain: plain, clients: map[*brokerConn]struct{}{}}
@@ -84,11 +95,18 @@ func (b *BrokerBus) Status() BusStatus {
 		endpoint = b.addr
 	}
 	st := BusStatus{
-		Mode: "internal", Endpoint: endpoint, Connected: len(b.clients) > 0,
-		Messages: b.count.Load(), Since: stamp(b.since), LastError: b.lastErr,
+		Mode: "internal", Endpoint: endpoint,
+		Messages: b.count.Load(), LastError: b.lastErr,
 	}
 	for c := range b.clients {
-		st.ClientID = c.clientID
+		if !c.connected {
+			continue
+		}
+		st.Connected, st.ClientID = true, c.clientID
+		// A connect made before the clock was set carries a 1969 stamp.
+		if !c.since.Before(plausibleAfter) {
+			st.Since = stamp(c.since)
+		}
 		break
 	}
 	return st
@@ -176,7 +194,6 @@ func (b *BrokerBus) serve(stop <-chan struct{}) error {
 	defer ln.Close()
 
 	b.mu.Lock()
-	b.since = time.Now()
 	b.lastErr = ""
 	b.bound = ln.Addr().String() // resolved, so a :0 port is discoverable
 	b.mu.Unlock()
@@ -226,7 +243,9 @@ func (b *BrokerBus) handle(conn net.Conn) {
 			return
 		}
 		if err := b.dispatch(c, pkt); err != nil {
-			log.Printf("mqtt broker: %v", err)
+			if !errors.Is(err, errDisconnect) {
+				log.Printf("mqtt broker: %v", err)
+			}
 			return
 		}
 	}
@@ -239,16 +258,35 @@ func (b *BrokerBus) dispatch(c *brokerConn, pkt packet) error {
 		if err != nil {
 			return err
 		}
-		c.clientID = id
 		log.Printf("mqtt broker: CONNACK to client_id=%q", id)
-		return c.write(makeConnack(true).encode())
+		if err := c.write(makeConnack(true).encode()); err != nil {
+			return err
+		}
+		// A reconnect over a dead TCP session leaves the old entry until its
+		// read deadline, and Publish would deliver every command twice.
+		b.mu.Lock()
+		for o := range b.clients {
+			// o.connected guards against dropping a socket still in its own
+			// handshake: its clientID is still "", which an empty-id CONNECT
+			// would otherwise match.
+			if o != c && o.connected && o.clientID == id {
+				log.Printf("mqtt broker: dropping stale session for client_id=%q", id)
+				_ = o.conn.Close()
+				delete(b.clients, o)
+			}
+		}
+		c.clientID, c.connected, c.since = id, true, time.Now()
+		b.mu.Unlock()
+		return nil
 
 	case pktSUBSCRIBE:
 		id, filters, err := parseSubscribe(pkt)
 		if err != nil {
 			return err
 		}
+		b.mu.Lock()
 		c.subs = append(c.subs, filters...)
+		b.mu.Unlock()
 		log.Printf("mqtt broker: SUBACK %v", filters)
 		return c.write(makeSuback(id, len(filters)).encode())
 
@@ -279,11 +317,12 @@ func (b *BrokerBus) dispatch(c *brokerConn, pkt packet) error {
 		return c.write(packet{kind: pktPINGRESP}.encode())
 
 	case pktDISCONNECT:
-		return fmt.Errorf("client %q sent DISCONNECT", c.clientID)
+		return errDisconnect
 	}
 	return nil // unknown types are ignored, not fatal
 }
 
+// matches reads subs: the caller holds brokerBus.mu.
 func (c *brokerConn) matches(topic string) bool {
 	for _, f := range c.subs {
 		if topicMatches(f, topic) {
@@ -311,6 +350,8 @@ func loadOrCreateCert(certFile, keyFile string) (tls.Certificate, error) {
 	}
 	if _, err := os.Stat(certFile); err == nil {
 		return tls.LoadX509KeyPair(certFile, keyFile)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return tls.Certificate{}, fmt.Errorf("cert %s: %w", certFile, err)
 	}
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -321,11 +362,12 @@ func loadOrCreateCert(certFile, keyFile string) (tls.Certificate, error) {
 	if err != nil {
 		return tls.Certificate{}, err
 	}
+	notBefore, notAfter := certValidity(time.Now())
 	tpl := &x509.Certificate{
 		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: "x10-ctl"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().AddDate(10, 0, 0),
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
@@ -352,4 +394,18 @@ func loadOrCreateCert(certFile, keyFile string) (tls.Certificate, error) {
 	log.Printf("mqtt broker: generated self-signed %s; the robot must be "+
 		"configured to trust it", certFile)
 	return tls.X509KeyPair(certPEM, keyPEM)
+}
+
+// certValidity starts at the real clock. The broker and robotapp share the
+// robot's clock, so a cert minted before the clock is set is valid to both.
+// Only the end is clamped: from 1970 it would be 1980, long gone.
+func certValidity(now time.Time) (notBefore, notAfter time.Time) {
+	return now.Add(-time.Hour), clampClock(now).AddDate(10, 0, 0)
+}
+
+func clampClock(now time.Time) time.Time {
+	if now.After(plausibleAfter) {
+		return now
+	}
+	return plausibleAfter
 }

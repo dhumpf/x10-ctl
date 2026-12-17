@@ -18,7 +18,6 @@ package app
 // memory. Off-device this whole file is inert and the MQTT path carries on.
 
 import (
-	"bufio"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -36,11 +35,10 @@ import (
 )
 
 const (
-	appProfile   = "/etc/profile.d/eufy_app.sh"
-	akosTopic    = "/app/bin/akostopic"
-	audioCLI     = "/app/bin/audio_cli"
-	mdsPub       = "/app/bin/mds_pub"
-	batteryTopic = "/topic/chassis/batteryinfo"
+	appProfile = "/etc/profile.d/eufy_app.sh"
+	akosTopic  = "/app/bin/akostopic"
+	audioCLI   = "/app/bin/audio_cli"
+	mdsPub     = "/app/bin/mds_pub"
 
 	// The lidar's own channels. /topic/chassis/laser_scan, which an earlier
 	// version polled, is only a *name* defined in global_topics.yaml - no node
@@ -79,6 +77,10 @@ type Local struct {
 	seen      time.Time
 	lastErr   string
 	workState string
+	workAt    time.Time
+	// workSeq is the publisher seq of the record workState came from.
+	workSeq   uint64
+	workSeqOK bool
 	pose      *RobotPose
 	poseSeen  time.Time
 	poseWant  time.Time
@@ -99,51 +101,40 @@ type Local struct {
 	odomJumpAt   time.Time
 }
 
-// Battery is node_sensor_msgs/BatteryInfo, the fields worth showing. The MQTT
-// data point carries only Level; the rest exists solely on the bus.
+// Battery is eros.proto.msg.chassis.BatteryInfo, the fields worth showing.
+// ChargeState is 0 off the dock, 1 charging, 2 full.
 type Battery struct {
-	Level        int  `json:"level"`
-	Millivolts   int  `json:"millivolts"`
-	ChargeState  int  `json:"charge_state"`
-	BatteryState int  `json:"battery_state"`
-	ChargeError  bool `json:"charge_error"`
-	DischargeErr bool `json:"discharge_error"`
-	ChipError    bool `json:"charging_chip_error"`
-	Valid        bool `json:"valid"`
+	Level       int  `json:"level"`
+	ChargeState int  `json:"charge_state"`
+	Valid       bool `json:"valid"`
 }
 
-// BatteryInfo field numbers. UNVERIFIED: counted out of the message definition
-// in akos-bus.md assuming an unpopulated header is not emitted, so charge_state
-// lands at 1. That is exactly the guess LaserPowerProxy caught this project
-// making before - it put the payload at 1 and the wire said 2. Confirm against
-// a live record with cmd/mdsdump, cross-checked against what akostopic prints
-// for the same battery, before trusting a reading from this.
+// BatteryInfo field numbers, from its serializer in liberos-proto.so and
+// matched against a live ring: f2 uint32 level, f3 enum charge state.
 const (
-	batteryFieldChargeState    = 1
-	batteryFieldBatteryState   = 2
-	batteryFieldLevel          = 4
-	batteryFieldMillivolts     = 5
-	batteryFieldChipError      = 6
-	batteryFieldChargeError    = 8
-	batteryFieldDischargeError = 9
+	batteryFieldLevel       = 2
+	batteryFieldChargeState = 3
 )
 
-// batteryInfo mirrors the JSON akostopic prints. Separate from Battery so the
-// wire shape and the shape we serve can drift independently.
-//
-// The proto declares charging_chip_error and friends as bool, but akostopic
-// renders them as 0 and 1, not true and false - the same integer-bool
-// convention its `pub` side insists on. Decoding them as Go bool fails the
-// whole message, and since a failed decode is skipped, the effect is a battery
-// that silently never updates.
-type batteryInfo struct {
-	ChargeState       int `json:"charge_state"`
-	BatteryState      int `json:"battery_state"`
-	BatteryLevel      int `json:"battery_level"`
-	BatteryVol        int `json:"battery_vol"`
-	ChargingChipError int `json:"charging_chip_error"`
-	ChargeError       int `json:"charge_error"`
-	DischargeError    int `json:"discharge_error"`
+// decodeBattery reads one BatteryInfo record. The channel publishes on change
+// and proto3 omits zeros, so a missing field is a zero, not a gap.
+func decodeBattery(rec []byte) (Battery, bool) {
+	if _, ok := recordSeq(rec); !ok {
+		return Battery{}, false
+	}
+	b := Battery{Valid: true}
+	for _, f := range pb.ParseFields(rec) {
+		if f.Wire != 0 {
+			continue
+		}
+		switch f.Num {
+		case batteryFieldLevel:
+			b.Level = int(f.Val)
+		case batteryFieldChargeState:
+			b.ChargeState = int(f.Val)
+		}
+	}
+	return b, true
 }
 
 // NewLocal reports whether the on-device tools are present. It does not run
@@ -465,6 +456,9 @@ func (l *Local) WorkStatusDetail() (state string, derived bool, ok bool) {
 // ReportedWorkStatus is the raw cached state, before any reconciliation. Shown
 // beside a derived answer so the disagreement is visible rather than hidden.
 func (l *Local) ReportedWorkStatus() (string, bool) {
+	if l == nil {
+		return "", false
+	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return l.workState, l.workState != ""
@@ -535,7 +529,8 @@ func (l *Local) WatchStatus(stop <-chan struct{}) {
 			}
 			if st, ok := statusOf(rec); ok && fresh {
 				l.mu.Lock()
-				l.workState = st
+				l.workState, l.workAt = st, time.Now()
+				l.workSeq, l.workSeqOK = seq, hasSeq
 				l.mu.Unlock()
 			}
 		}
@@ -627,6 +622,28 @@ func (l *Local) Languages(ctx context.Context) (string, error) {
 
 // --- telemetry
 
+// reportsSince returns the raw work status and battery with the time each was
+// last received, and the publisher seq behind the work state. All of it comes
+// from one lock, so the seq always belongs to the work state read with it.
+func (l *Local) reportsSince() (work string, workAt time.Time, b Battery, batAt time.Time, seq uint64, seqOK bool) {
+	if l == nil {
+		return "", time.Time{}, Battery{}, time.Time{}, 0, false
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.workState, l.workAt, l.battery, l.seen, l.workSeq, l.workSeqOK
+}
+
+// statusSeqNow is the seq of the newest status record on the channel, read or
+// not. A report with this seq was published before now.
+func (l *Local) statusSeqNow() (uint64, bool) {
+	rec, err := mdsNewest(mdsStatusNotify)
+	if err != nil {
+		return 0, false
+	}
+	return recordSeq(rec)
+}
+
 func (l *Local) Battery() Battery {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
@@ -650,102 +667,52 @@ func (l *Local) Status() map[string]any {
 	return st
 }
 
-// WatchBattery streams BatteryInfo off the chassis bus until stop closes.
+// WatchBattery polls BatteryInfo off mds until stop closes.
 //
-// This is the whole reason the bus is worth shelling out to. DP 163 is
-// published only when the percentage changes and only to whoever is attached at
-// the time, so a client that starts later can wait hours and see nothing. The
-// bus publishes every 2 s regardless, and carries voltage and four fault flags
-// the data point does not have.
-//
-// This was moved to a read-only mds poll on 2026-08-06 to be rid of the 36 MB
-// subprocess, and moved back the same day. The mds records are partial: sampled
-// for 24 s against a cleaning robot, chassis.BatteryInfo emitted the level on
-// its own in one record and two flags on their own in another, and carried no
-// voltage and no charge state at all. akostopic renders the whole struct every
-// 2 s. Polling the newest record would have reported millivolts 0 and
-// charge_state 0 - values the robot never published - so the subprocess stays
-// until a merge across records is shown to reconstruct the full struct.
+// DP 163 is published only when the percentage changes and only to whoever is
+// attached at the time, so a client that starts later can wait hours and see
+// nothing. The mds ring keeps the last record, and since the channel publishes
+// on change, that record is the current state. A shmat per poll replaces the
+// 36 MB akostopic subscriber this used to keep running.
 func (l *Local) WatchBattery(stop <-chan struct{}) {
 	if !l.Available() {
 		return
 	}
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
 	for {
+		l.pollBattery()
 		select {
 		case <-stop:
 			return
-		default:
-		}
-		if err := l.streamBattery(stop); err != nil {
-			l.mu.Lock()
-			l.lastErr = err.Error()
-			l.mu.Unlock()
-			log.Printf("local: battery stream: %v (retrying in 10s)", err)
-		}
-		select {
-		case <-stop:
-			return
-		case <-time.After(10 * time.Second):
+		case <-t.C:
 		}
 	}
 }
 
-func (l *Local) streamBattery(stop <-chan struct{}) error {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() {
-		<-stop
-		cancel()
-	}()
-
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c",
-		". "+appProfile+" >/dev/null 2>&1; export LD_LIBRARY_PATH=/app/lib:$LD_LIBRARY_PATH; exec "+
-			akosTopic+" echo "+batteryTopic)
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	cmd.Stderr = nil
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	defer func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	}()
-
-	sc := bufio.NewScanner(out)
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	got := false
-	for sc.Scan() {
-		info, ok := parseAkosJSON(sc.Text())
-		if !ok {
-			continue
+func (l *Local) pollBattery() {
+	rec, err := mdsNewest(mdsBatteryInfo)
+	var b Battery
+	ok := err == nil
+	if ok {
+		if b, ok = decodeBattery(rec); !ok {
+			err = fmt.Errorf("mds %s: record without a header", mdsBatteryInfo)
 		}
-		var b batteryInfo
-		if json.Unmarshal(info, &b) != nil {
-			continue
-		}
-		got = true
-		l.mu.Lock()
-		l.battery = Battery{
-			Level: b.BatteryLevel, Millivolts: b.BatteryVol,
-			ChargeState: b.ChargeState, BatteryState: b.BatteryState,
-			ChargeError: b.ChargeError != 0, DischargeErr: b.DischargeError != 0,
-			ChipError: b.ChargingChipError != 0, Valid: true,
-		}
-		l.seen, l.lastErr = time.Now(), ""
-		if b.ChargeState > 0 {
-			l.lastOnDock = l.seen
-		}
-		l.mu.Unlock()
 	}
-	if !got {
-		// akostopic prints its shared-memory attach banner and then, if the
-		// domain is wrong, nothing at all. Silence is the symptom.
-		return fmt.Errorf("no messages on %s - is AKOS_DOMAIN_ID right?", batteryTopic)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !ok {
+		if l.lastErr != err.Error() {
+			log.Printf("local: battery: %v", err)
+		}
+		l.lastErr = err.Error()
+		return
 	}
-	return ctx.Err()
+	l.battery = b
+	l.seen, l.lastErr = time.Now(), ""
+	if b.ChargeState > 0 {
+		l.lastOnDock = l.seen
+	}
 }
 
 // parseAkosJSON pulls the payload out of one akostopic echo line:

@@ -112,7 +112,7 @@ func (s *server) handleCamera(w http.ResponseWriter, r *http.Request) {
 	s.holdCamera(r)
 	f, err := grabFrame()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	scale := atoiDefault(r.URL.Query().Get("scale"), 4)
@@ -228,13 +228,13 @@ func (s *server) handleMap(w http.ResponseWriter, r *http.Request) {
 	file := layer.File
 	b, err := os.ReadFile(filepath.Join(meta.Dir, file))
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusNotFound, err)
 		return
 	}
 
 	src, err := png.Decode(bytes.NewReader(b))
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusInternalServerError, err)
 		return
 	}
 
@@ -340,7 +340,7 @@ func renderMapLayer(src image.Image, kind, flip string) image.Image {
 func (s *server) handleMapMeta(w http.ResponseWriter, r *http.Request) {
 	meta, err := readMapMeta()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -458,7 +458,7 @@ func (s *server) handleLidar(w http.ResponseWriter, r *http.Request) {
 
 	if r.URL.Query().Get("power") == "off" {
 		if err := s.laser.Release(ctx); err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusOK, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "powered": false})
@@ -473,7 +473,7 @@ func (s *server) handleLidar(w http.ResponseWriter, r *http.Request) {
 	}
 	sc, err := s.local.Scan(ctx)
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "powered": true, "scan": sc})
@@ -513,7 +513,7 @@ func (s *server) handleCameraLight(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	if err := s.local.CameraLight(ctx, level); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	s.setLight(level)

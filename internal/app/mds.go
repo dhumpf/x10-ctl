@@ -44,3 +44,45 @@ func mdsChannelID(name string) uint64 {
 	h ^= h >> mdsR
 	return h
 }
+
+// mdsRingRecords returns up to max records of a copied ring, oldest first,
+// ending on the record at newest.
+//
+// A wrapped ring starts with the torn tail of a record that straddled the end,
+// so offset 0 is not a record boundary. Records are contiguous up to newest,
+// so the first start whose length chain lands exactly on newest is one.
+//
+// newest comes from the ring header, which the publisher writes and we do not
+// control. An out-of-range value would otherwise drive the search loop up to
+// that value (billions of passes for a word like 0xffffffff), so it is bounded
+// to the copied ring first.
+func mdsRingRecords(ring []byte, newest, max int) [][]byte {
+	if newest < 0 || newest+4 > len(ring) {
+		return nil
+	}
+	for start := 0; start <= newest; start++ {
+		if out := mdsChain(ring, start, newest, max); out != nil {
+			return out
+		}
+	}
+	return nil
+}
+
+func mdsChain(ring []byte, off, newest, max int) [][]byte {
+	var out [][]byte
+	for off+4 <= len(ring) && off <= newest {
+		n := int(binary.LittleEndian.Uint32(ring[off:]))
+		if n <= 0 || off+4+n > len(ring) {
+			return nil
+		}
+		out = append(out, ring[off+4:off+4+n])
+		if len(out) > max {
+			out = out[1:]
+		}
+		if off == newest {
+			return out
+		}
+		off += 4 + n
+	}
+	return nil
+}

@@ -70,7 +70,7 @@ func (s *server) handleVolume(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
 		if err := s.local.SetVolume(ctx, *body.Volume); err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusOK, err)
 			return
 		}
 		select {

@@ -66,6 +66,9 @@ func (a *CloudAPI) handler() http.Handler {
 	mux.HandleFunc("/equipment/agreement/get_device_point_switch", a.pointSwitch)
 	mux.HandleFunc("/equipment/devicemanage/update_info", a.updateInfo)
 	mux.HandleFunc("/mp/excel2yaml.yml", a.excel2yaml)
+	for _, add := range extraRoutes {
+		add(a, mux)
+	}
 	mux.HandleFunc("/", a.generic)
 	return mux
 }

@@ -111,7 +111,7 @@ func (s *server) handlePeakCharge(w http.ResponseWriter, r *http.Request) {
 	respond := func(extra map[string]any) {
 		cur, err := readPeakCharge()
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		out := map[string]any{
@@ -131,7 +131,7 @@ func (s *server) handlePeakCharge(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		cur, err := readPeakCharge()
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		body := struct {
@@ -160,7 +160,7 @@ func (s *server) handlePeakCharge(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
 		if err := s.local.SetPeakCharge(ctx, &next); err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusOK, err)
 			return
 		}
 		select {

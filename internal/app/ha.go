@@ -32,7 +32,7 @@ const (
 	// Long enough to find the robot, short enough not to be a nuisance.
 	haLocateBeep = 5 * time.Second
 
-	// Each dock read spawns akostopic, so this is deliberately infrequent.
+	// The dock changes slowly: water drains over a clean, not a minute.
 	haStationEvery = 5 * time.Minute
 )
 
@@ -61,9 +61,14 @@ type haBridge struct {
 	base string
 	node string
 
-	mu     sync.Mutex
-	last   map[string]string
-	paused bool
+	mu       sync.Mutex
+	last     map[string]string
+	paused   bool
+	pausedAt time.Time
+	// pausedSeq is the newest status record at the pause. A docked report
+	// with this seq was published before it, see runOver.
+	pausedSeq   uint64
+	pausedSeqOK bool
 }
 
 func newHABridge(srv *server, serial string) *haBridge {
@@ -393,19 +398,26 @@ func (h *haBridge) vacuumCommand(ctx context.Context, cmd string) error {
 			return h.method(ctx, "resume")
 		}
 		return h.startClean(ctx)
-	case "stop", "turn_off":
+	case "stop", "turn_off", "return_to_base":
 		// The app's stop is GOHOME, captured 2026-08-07. Method 12 is exit
 		// remote control, which is why it never stopped a clean.
+		if err := h.method(ctx, "gohome"); err != nil {
+			return err
+		}
 		h.setPaused(false)
-		return h.method(ctx, "gohome")
+		return nil
 	case "pause":
+		// The baseline is read before the send: a reply to the pause is newer.
+		var seq uint64
+		var seqOK bool
+		if l := h.srv.local; l.Available() {
+			seq, seqOK = l.statusSeqNow()
+		}
 		if err := h.method(ctx, "pause"); err != nil {
 			return err
 		}
-		h.setPaused(true)
+		h.markPaused(seq, seqOK)
 		return nil
-	case "return_to_base":
-		return h.method(ctx, "gohome")
 	case "locate":
 		return h.locate(ctx)
 	}
@@ -520,26 +532,11 @@ func (h *haBridge) cleanRooms(ctx context.Context, rooms []int) error {
 	return err
 }
 
-// publishStation reads the dock. Each read spawns akostopic, so it runs on its
-// own slow tick rather than with the rest of the state.
+// publishStation reads the dock on its own slow tick.
 func (h *haBridge) publishStation() {
-	// The read is intermittent: akostopic occasionally returns nothing inside
-	// its window, and a miss would leave the entities blank for a whole tick.
-	var st StationState
-	var err error
-	for attempt := 0; attempt < 3; attempt++ {
-		if attempt > 0 {
-			time.Sleep(2 * time.Second)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		st, err = h.srv.local.StationStatus(ctx)
-		cancel()
-		if err == nil && st.Valid {
-			break
-		}
-	}
-	if err != nil || !st.Valid {
-		log.Printf("ha: station: no reading after 3 tries (%v)", err)
+	st, err := h.srv.local.StationStatus(context.Background())
+	if err != nil {
+		log.Printf("ha: station: %v", err)
 		return
 	}
 	h.pub(h.base+"/water_tank", fmt.Sprint(st.WaterPercent))
@@ -686,10 +683,60 @@ func (h *haBridge) locate(ctx context.Context) error {
 func (h *haBridge) setPaused(v bool) {
 	h.mu.Lock()
 	h.paused = v
+	if v {
+		h.pausedAt = time.Now()
+	}
+	h.pausedSeqOK = false
 	h.mu.Unlock()
 }
 
+// markPaused records a pause and the status seq read just before it, in one step.
+func (h *haBridge) markPaused(seq uint64, seqOK bool) {
+	h.mu.Lock()
+	h.paused, h.pausedAt = true, time.Now()
+	h.pausedSeq, h.pausedSeqOK = seq, seqOK
+	h.mu.Unlock()
+}
+
+// A run that ended elsewhere (app stop, finished) leaves the robot docked. The
+// remembered pause is stale then and a resume would do nothing. A docked
+// record ends the run only when its publisher seq is past pausedSeq: a record
+// at or before it is pre-pause history, even when the poll reads it later. With
+// no seq baseline to trust, the pause is kept and only a full-on-dock battery
+// reading ends it, since receipt time alone is not proof of a newer report. A
+// mid-run recharge reports raw cleaning below full, so it keeps the pause. Full
+// on the dock counts only from 30 s after the pause.
+func runOver(l *Local, since time.Time, pausedSeq uint64, pausedSeqOK bool) bool {
+	raw, _, b, batAt, seq, seqOK := l.reportsSince()
+	switch raw {
+	case "docked":
+		if seqOK && pausedSeqOK {
+			return seq > pausedSeq
+		}
+		return false
+	case "cleaning":
+		return b.Valid && b.ChargeState > 0 && b.Level >= 100 && batAt.After(since.Add(dockGrace))
+	}
+	return false
+}
+
 func (h *haBridge) wasPaused() bool {
+	// Forget the pause only on evidence the run is over: a docked report past
+	// the pause baseline, or a stale "cleaning" with the robot full on its
+	// dock. A mid-run recharge stays below full, so it keeps the pause.
+	h.mu.Lock()
+	since, pseq, pseqOK := h.pausedAt, h.pausedSeq, h.pausedSeqOK
+	h.mu.Unlock()
+	if h.srv.local.Available() && runOver(h.srv.local, since, pseq, pseqOK) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		// Clear only if no newer pause landed while runOver ran, or that pause
+		// would be wiped and start would wrongly resume.
+		if h.pausedAt.Equal(since) {
+			h.paused = false
+		}
+		return h.paused
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.paused

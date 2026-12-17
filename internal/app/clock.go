@@ -195,7 +195,7 @@ func (s *server) handleTime(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.local.SetTime(ctx, time.UnixMilli(ms)); err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusOK, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
