@@ -90,7 +90,8 @@ The UI is at `http://<host>:8080/`.
 | `-no-local-ctrl` | off | Do not route movement through the on-device bus |
 | `-ha` | off | Publish Home Assistant autodiscovery |
 | `-ha-broker` | empty | Your Home Assistant MQTT broker, `host:port` |
-| `-ha-user`, `-ha-pass` | empty | Broker credentials, if it wants them |
+| `-ha-user`, `-ha-pass` | empty | Broker credentials, if it wants them. `-ha-pass` shows in `ps` |
+| `-ha-pass-file` | empty | File holding the broker password, read once at start |
 | `-ha-ca` | empty | CA bundle for that broker |
 | `-ha-insecure` | off | Skip broker certificate verification |
 | `-ha-plain` | off | Connect without TLS |

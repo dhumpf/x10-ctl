@@ -62,6 +62,9 @@ type Schedule struct {
 	Suction  int      `json:"suction"`
 	Water    int      `json:"mop_water"`
 	File     string   `json:"file"`
+	// CreateTime names the record, not the slot: an edit sends it back, so a
+	// slot id reused by a new schedule is not edited by mistake.
+	CreateTime uint64 `json:"create_time"`
 }
 
 // weekdays is indexed by bit position. Bit 0 is Sunday: the two live schedules
@@ -85,7 +88,7 @@ func readSchedules() ([]Schedule, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []Schedule
+	out := []Schedule{} // [] not null: the page reads .length
 	for _, e := range entries {
 		if e.IsDir() || !scheduleSlotFile.MatchString(e.Name()) {
 			continue
@@ -111,12 +114,16 @@ func readSchedules() ([]Schedule, error) {
 		rooms := readScheduleRooms(p)
 		suction, _ := scanInt(p, "action_schedule_suction")
 		water, _ := scanInt(p, "action_schedule_mop_water")
+		var created uint64
+		if v, ok := scanKey(p, "addition_create_time"); ok {
+			created, _ = strconv.ParseUint(strings.Trim(v, `"`), 10, 64)
+		}
 		out = append(out, Schedule{
 			ID: id, Enabled: opened != 0, Valid: valid != 0,
 			Hour: hour, Minute: min, At: fmt.Sprintf("%02d:%02d", hour, min),
 			Days: daysFromBits(bits), WeekBits: bits,
 			Mode: mode, Suction: suction, Water: water, File: e.Name(),
-			MapID: mapID, Rooms: rooms,
+			MapID: mapID, Rooms: rooms, CreateTime: created,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -173,7 +180,10 @@ func (s *server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	out := map[string]any{"ok": true, "schedules": sch}
+	out := map[string]any{"ok": true, "schedules": sch,
+		// labels for the new-schedule form; index is the wire value
+		"names": map[string]any{"clean_type": typeNames, "fan": suctionNames, "mop_water": mopNames},
+	}
 	if strays, err := strayScheduleFiles(); err == nil && len(strays) > 0 {
 		out["strays"] = strays
 		out["warning"] = fmt.Sprintf(

@@ -79,6 +79,10 @@ type Local struct {
 	seen      time.Time
 	lastErr   string
 	workState string
+	workAt    time.Time
+	// workSeq is the publisher seq of the record workState came from.
+	workSeq   uint64
+	workSeqOK bool
 	pose      *RobotPose
 	poseSeen  time.Time
 	poseWant  time.Time
@@ -465,6 +469,9 @@ func (l *Local) WorkStatusDetail() (state string, derived bool, ok bool) {
 // ReportedWorkStatus is the raw cached state, before any reconciliation. Shown
 // beside a derived answer so the disagreement is visible rather than hidden.
 func (l *Local) ReportedWorkStatus() (string, bool) {
+	if l == nil {
+		return "", false
+	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return l.workState, l.workState != ""
@@ -535,7 +542,8 @@ func (l *Local) WatchStatus(stop <-chan struct{}) {
 			}
 			if st, ok := statusOf(rec); ok && fresh {
 				l.mu.Lock()
-				l.workState = st
+				l.workState, l.workAt = st, time.Now()
+				l.workSeq, l.workSeqOK = seq, hasSeq
 				l.mu.Unlock()
 			}
 		}
@@ -626,6 +634,28 @@ func (l *Local) Languages(ctx context.Context) (string, error) {
 }
 
 // --- telemetry
+
+// reportsSince returns the raw work status and battery with the time each was
+// last received, and the publisher seq behind the work state. All of it comes
+// from one lock, so the seq always belongs to the work state read with it.
+func (l *Local) reportsSince() (work string, workAt time.Time, b Battery, batAt time.Time, seq uint64, seqOK bool) {
+	if l == nil {
+		return "", time.Time{}, Battery{}, time.Time{}, 0, false
+	}
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.workState, l.workAt, l.battery, l.seen, l.workSeq, l.workSeqOK
+}
+
+// statusSeqNow is the seq of the newest status record on the channel, read or
+// not. A report with this seq was published before now.
+func (l *Local) statusSeqNow() (uint64, bool) {
+	rec, err := mdsNewest(mdsStatusNotify)
+	if err != nil {
+		return 0, false
+	}
+	return recordSeq(rec)
+}
 
 func (l *Local) Battery() Battery {
 	l.mu.RLock()
