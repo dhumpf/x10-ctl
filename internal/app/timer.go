@@ -114,6 +114,8 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 		Hour     int    `json:"hour"`
 		Minute   int    `json:"minute"`
 		WeekBits int    `json:"week_bits"`
+		// CreateTime is the record the caller saw. Optional, see sameRecord.
+		CreateTime uint64 `json:"create_time"`
 		// add only
 		Rooms     []int `json:"rooms"`
 		CleanType *int  `json:"clean_type"`
@@ -180,7 +182,7 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	success, answered, err := s.sendTimer(ctx, method, timer)
+	success, answered, err := s.sendTimerIf(ctx, method, timer, sameRecord(int(body.ID), body.CreateTime))
 	if err != nil {
 		replyErr(w, http.StatusOK, err)
 		return
@@ -196,7 +198,7 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"ok": true, "action": body.Action, "id": body.ID, "bus": "local"}
 	// Not an error: whether open and close have a nonzero ok code is unchecked.
 	if !answered {
-		out["warning"] = "sent, but the robot did not answer in time"
+		out["warning"] = "sent, but no answer from the robot was seen"
 	} else if !success {
 		out["warning"] = "the robot answered with a nonzero result"
 	}
@@ -308,8 +310,9 @@ func encodeTimerInfo(s *ScheduleFull) []byte {
 // handleScheduleRooms replaces which rooms a schedule cleans, and in what order.
 func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ID    int            `json:"id"`
-		Rooms []ScheduleRoom `json:"rooms"`
+		ID         int            `json:"id"`
+		Rooms      []ScheduleRoom `json:"rooms"`
+		CreateTime uint64         `json:"create_time"`
 	}
 	if !postJSON(w, r, &body) {
 		return
@@ -364,7 +367,7 @@ func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	success, answered, err := s.sendTimer(ctx, timerModify, encodeTimerInfo(cur))
+	success, answered, err := s.sendTimerIf(ctx, timerModify, encodeTimerInfo(cur), sameRecord(body.ID, body.CreateTime))
 	if err != nil {
 		replyErr(w, http.StatusOK, err)
 		return
@@ -382,7 +385,7 @@ func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
 	reply := map[string]any{"ok": true, "bus": "local", "schedule": after}
 	// Not an error: whether open and close have a nonzero ok code is unchecked.
 	if !answered {
-		reply["warning"] = "sent, but the robot did not answer in time"
+		reply["warning"] = "sent, but no answer from the robot was seen"
 	} else if !success {
 		reply["warning"] = "the robot answered with a nonzero result"
 	}

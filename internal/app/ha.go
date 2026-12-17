@@ -65,6 +65,10 @@ type haBridge struct {
 	last     map[string]string
 	paused   bool
 	pausedAt time.Time
+	// pausedSeq is the newest status record at the pause. A docked report
+	// with this seq was published before it, see runOver.
+	pausedSeq   uint64
+	pausedSeqOK bool
 }
 
 func newHABridge(srv *server, serial string) *haBridge {
@@ -394,19 +398,26 @@ func (h *haBridge) vacuumCommand(ctx context.Context, cmd string) error {
 			return h.method(ctx, "resume")
 		}
 		return h.startClean(ctx)
-	case "stop", "turn_off":
+	case "stop", "turn_off", "return_to_base":
 		// The app's stop is GOHOME, captured 2026-08-07. Method 12 is exit
 		// remote control, which is why it never stopped a clean.
+		if err := h.method(ctx, "gohome"); err != nil {
+			return err
+		}
 		h.setPaused(false)
-		return h.method(ctx, "gohome")
+		return nil
 	case "pause":
+		// The baseline is read before the send: a reply to the pause is newer.
+		var seq uint64
+		var seqOK bool
+		if l := h.srv.local; l.Available() {
+			seq, seqOK = l.statusSeqNow()
+		}
 		if err := h.method(ctx, "pause"); err != nil {
 			return err
 		}
-		h.setPaused(true)
+		h.markPaused(seq, seqOK)
 		return nil
-	case "return_to_base":
-		return h.method(ctx, "gohome")
 	case "locate":
 		return h.locate(ctx)
 	}
@@ -690,18 +701,32 @@ func (h *haBridge) setPaused(v bool) {
 	if v {
 		h.pausedAt = time.Now()
 	}
+	h.pausedSeqOK = false
+	h.mu.Unlock()
+}
+
+// markPaused records a pause and the status seq read just before it, in one step.
+func (h *haBridge) markPaused(seq uint64, seqOK bool) {
+	h.mu.Lock()
+	h.paused, h.pausedAt = true, time.Now()
+	h.pausedSeq, h.pausedSeqOK = seq, seqOK
 	h.mu.Unlock()
 }
 
 // A run that ended elsewhere (app stop, finished) leaves the robot docked. The
 // remembered pause is stale then and a resume would do nothing. Only reports
-// received after the pause count. A mid-run recharge reports raw cleaning
-// below full, so it keeps the pause. Full on the dock counts only from 30 s
-// after the pause, so readings from around the pause itself do not clear it.
-func runOver(l *Local, since time.Time) bool {
+// received after the pause count, and a docked record already on the channel
+// at the pause does not, even if read later: pausedSeq is its seq. A mid-run
+// recharge reports raw cleaning below full, so it keeps the pause. Full on the
+// dock counts only from 30 s after the pause, so readings from around the
+// pause itself do not clear it.
+func runOver(l *Local, since time.Time, pausedSeq uint64, pausedSeqOK bool) bool {
 	raw, workAt, b, batAt := l.reportsSince()
 	switch raw {
 	case "docked":
+		if seq, ok := l.workSeqOf(); ok && pausedSeqOK && seq == pausedSeq {
+			return false
+		}
 		return workAt.After(since)
 	case "cleaning":
 		return b.Valid && b.ChargeState > 0 && b.Level >= 100 && batAt.After(since.Add(dockGrace))
@@ -714,9 +739,9 @@ func (h *haBridge) wasPaused() bool {
 	// a stale "cleaning" with the robot full on its dock. A mid-run recharge
 	// stays below full, so it keeps the pause.
 	h.mu.Lock()
-	since := h.pausedAt
+	since, pseq, pseqOK := h.pausedAt, h.pausedSeq, h.pausedSeqOK
 	h.mu.Unlock()
-	if h.srv.local.Available() && runOver(h.srv.local, since) {
+	if h.srv.local.Available() && runOver(h.srv.local, since, pseq, pseqOK) {
 		h.setPaused(false)
 		return false
 	}

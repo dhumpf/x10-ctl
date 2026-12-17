@@ -265,3 +265,43 @@ func TestSnapshotReplyEmptyRingIsEmpty(t *testing.T) {
 		t.Fatalf("empty ring: got %v %v, want empty snapshot", b, err)
 	}
 }
+
+// An edit names the record by its create time, so a slot id reused by a new
+// schedule, or a deleted one, is refused before the send.
+func TestSameRecordRefusesAReusedSlot(t *testing.T) {
+	scheduleFixture(t, map[string]string{
+		"schedule_clean_1.yaml": slot1 + "addition_create_time: \"1765000000000\"\n",
+	})
+	if err := sameRecord(1, 1765000000000)(); err != nil {
+		t.Fatalf("same record refused: %v", err)
+	}
+	if err := sameRecord(1, 1700000000000)(); !errors.Is(err, errScheduleReplaced) {
+		t.Fatalf("reused slot: want errScheduleReplaced, got %v", err)
+	}
+	if err := sameRecord(2, 1765000000000)(); !errors.Is(err, errScheduleReplaced) {
+		t.Fatalf("deleted record: want errScheduleReplaced, got %v", err)
+	}
+	if sameRecord(1, 0) != nil {
+		t.Fatal("no create time given: no check")
+	}
+	sch, err := readSchedules()
+	if err != nil || len(sch) != 1 || sch[0].CreateTime != 1765000000000 {
+		t.Fatalf("list does not carry create_time: %+v %v", sch, err)
+	}
+}
+
+// An unanswered ADD is matched on disk: a new slot id at the requested time.
+func TestAddedIDFindsTheNewRecord(t *testing.T) {
+	rec := &ScheduleFull{Hour: 9, Minute: 30, WeekBits: 42}
+	had := map[int]bool{1: true}
+	sch := []Schedule{{ID: 1, Hour: 9, Minute: 30, WeekBits: 42}, {ID: 2, Hour: 9, Minute: 30, WeekBits: 42}}
+	if id, ok := addedID(had, sch, rec); !ok || id != 2 {
+		t.Fatalf("want id 2, got %d %v", id, ok)
+	}
+	if _, ok := addedID(had, sch[:1], rec); ok {
+		t.Fatal("found a new record where there is none")
+	}
+	if _, ok := addedID(had, []Schedule{{ID: 3, Hour: 10, WeekBits: 42}}, rec); ok {
+		t.Fatal("matched a record at another time")
+	}
+}

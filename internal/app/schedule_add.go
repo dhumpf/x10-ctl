@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
 	"time"
 
@@ -204,7 +205,7 @@ var errMDSEmpty = errors.New("no record yet")
 
 // snapshotReply reads the newest reply before a send. A torn read is retried.
 // A channel that does not exist yet is empty. Any other failure leaves the
-// snapshot unknown, and the caller must not send.
+// snapshot unknown: an ADD is then not sent, other methods go out unconfirmed.
 func snapshotReply(ctx context.Context, read func() ([]byte, error)) ([]byte, error) {
 	b, err := read()
 	for i := 0; err != nil && i < 3; i++ {
@@ -231,7 +232,9 @@ func (s *server) sendTimer(ctx context.Context, method uint64, payload []byte) (
 }
 
 // sendTimerIf is sendTimer with a check that runs under the slot, right before
-// the send. A check error stops the send and is returned.
+// the send. A check error stops the send and is returned. With the reply
+// channel unreadable the request still goes out, unanswered: a broken reply
+// side must not block a delete or a disable.
 func (s *server) sendTimerIf(ctx context.Context, method uint64, payload []byte, check func() error) (success, answered bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return false, false, err
@@ -247,16 +250,45 @@ func (s *server) sendTimerIf(ctx context.Context, method uint64, payload []byte,
 		}
 	}
 	read := func() ([]byte, error) { return mdsNewest(mdsTimerResponse) }
-	before, err := snapshotReply(ctx, read)
-	if err != nil {
-		return false, false, fmt.Errorf("not sent, reply channel unreadable: %w", err)
+	before, snapErr := snapshotReply(ctx, read)
+	if err := ctx.Err(); err != nil {
+		return false, false, err
 	}
 	seq := s.nextSeq()
 	if err := s.local.Timer(ctx, method, seq, payload); err != nil {
 		return false, false, err
 	}
+	if snapErr != nil {
+		// Hold the slot as long as an answered send would, so a late reply
+		// cannot displace the next ADD's answer.
+		log.Printf("timer: method %d seq %d sent, reply channel unreadable: %v", method, seq, snapErr)
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+		}
+		return false, false, nil
+	}
 	success, answered = awaitTimerResult(ctx, read, before, seq, 2*time.Second)
 	return success, answered, nil
+}
+
+// errScheduleReplaced is an edit for a record that is no longer the one the
+// caller saw: deleted, or its slot id reused by a new schedule.
+var errScheduleReplaced = errors.New("this schedule changed since the list was loaded, reload and try again")
+
+// sameRecord checks that slot id still holds the record created at
+// createTime. Zero skips the check, for callers that do not send one.
+func sameRecord(id int, createTime uint64) func() error {
+	if createTime == 0 {
+		return nil
+	}
+	return func() error {
+		cur, err := readScheduleFull(id)
+		if err != nil || cur.CreateTime != createTime {
+			return errScheduleReplaced
+		}
+		return nil
+	}
 }
 
 // sendAdd sends one ADD and waits for its answer. One add at a time: the
@@ -300,6 +332,14 @@ func (s *server) scheduleAdd(w http.ResponseWriter, r *http.Request, req schedul
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
+	// Without the list before the send, no record can be named as the new one.
+	had, hadOK := map[int]bool{}, false
+	if sch, err := readSchedules(); err == nil {
+		hadOK = true
+		for _, sc := range sch {
+			had[sc.ID] = true
+		}
+	}
 	ok, answered, err := s.sendAdd(ctx, rec)
 	if err != nil {
 		replyErr(w, http.StatusOK, err)
@@ -318,11 +358,26 @@ func (s *server) scheduleAdd(w http.ResponseWriter, r *http.Request, req schedul
 	case <-time.After(700 * time.Millisecond):
 	}
 	out := map[string]any{"ok": true, "action": "add", "bus": "local"}
-	if !answered {
-		out["warning"] = "sent, but the robot did not answer in time"
-	}
-	if sch, err := readSchedules(); err == nil {
+	sch, err := readSchedules()
+	if err == nil {
 		out["schedules"] = sch
+		if id, found := addedID(had, sch, rec); hadOK && found {
+			out["id"] = id
+		}
+	}
+	if _, found := out["id"]; !answered && !found {
+		out["warning"] = "sent, but the robot did not answer and no new schedule is on disk yet: check the list before you add it again"
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// addedID finds the record an ADD created: a slot id not in had, at rec's
+// time and days. The robot picks the id, so this is the only way to name it.
+func addedID(had map[int]bool, sch []Schedule, rec *ScheduleFull) (int, bool) {
+	for _, sc := range sch {
+		if !had[sc.ID] && sc.Hour == rec.Hour && sc.Minute == rec.Minute && sc.WeekBits == rec.WeekBits {
+			return sc.ID, true
+		}
+	}
+	return 0, false
 }

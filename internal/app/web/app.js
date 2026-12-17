@@ -340,7 +340,7 @@ function drawSchedules(){
         return r?r.name:('#'+id);
       });
       d.innerHTML='<div class="st">'+s.at+'</div><div class="sd">'+days+'</div>'
-        +'<div class="sx"><button data-id="'+s.id+'" data-act="'
+        +'<div class="sx"><button data-id="'+s.id+'" data-ct="'+(s.create_time||0)+'" data-act="'
         +(s.enabled?'disable':'enable')+'">'+(s.enabled?'on':'off')+'</button>'
         +' <button data-edit="'+s.id+'">edit</button></div>';
       if(!s.enabled) d.classList.add('off');
@@ -371,7 +371,7 @@ function drawSchedules(){
         const t=document.getElementById('st'+s.id).value.split(':');
         let bits=0;
         ed.querySelectorAll('.dow'+s.id+':checked').forEach(c=>{ bits|=1<<(+c.value); });
-        schAction({id:s.id,action:'retime',hour:+t[0],minute:+t[1],week_bits:bits},'time saved');
+        schAction({id:s.id,create_time:s.create_time,action:'retime',hour:+t[0],minute:+t[1],week_bits:bits},'time saved');
       };
       // Order is the whole point: the robot cleans in the order the list is
       // sent, so the picked array IS the setting and the ticks only edit it.
@@ -419,7 +419,7 @@ function drawSchedules(){
       ed.querySelector('[data-rooms]').onclick=()=>{
         if(!picked.length){ toast('pick at least one room','bad'); return; }
         fetch('/api/schedulerooms',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({id:s.id,rooms:picked.map(id=>({id:id}))})})
+          body:JSON.stringify({id:s.id,create_time:s.create_time,rooms:picked.map(id=>({id:id}))})})
           .then(r=>r.json())
           .then(j=>{ schToast(j,'rooms saved, cleaning order '+picked.join(' → '));
                      loadSchedules(); })
@@ -427,14 +427,14 @@ function drawSchedules(){
       };
       ed.querySelector('[data-del]').onclick=()=>{
         if(confirm('Delete schedule '+s.id+' ('+s.at+')?'))
-          schAction({id:s.id,action:'delete'},'deleted');
+          schAction({id:s.id,create_time:s.create_time,action:'delete'},'deleted');
       };
     });
     list.querySelectorAll('button[data-id]').forEach(b=>{
       b.onclick=()=>{
         b.disabled=true;
         fetch('/api/schedule',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({id:+b.dataset.id,action:b.dataset.act})})
+          body:JSON.stringify({id:+b.dataset.id,create_time:+b.dataset.ct,action:b.dataset.act})})
           .then(r=>r.json()).then(j=>{
             schToast(j,'schedule '+b.dataset.id+' '+b.dataset.act+'d');
             loadSchedules();
@@ -488,7 +488,8 @@ function drawNewSchedule(names){
         mop_water:+document.getElementById('snMop').value})})
       .then(r=>r.json())
       .then(j=>{ schToast(j,'schedule added'); btn.disabled=false; loadSchedules(); })
-      .catch(()=>{ toast('error','bad'); btn.disabled=false; });
+      .catch(()=>{ toast('error, check the list before you add it again','bad');
+                   btn.disabled=false; loadSchedules(); });
   };
 }
 
