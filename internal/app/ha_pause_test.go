@@ -61,3 +61,39 @@ func TestTimerSlotFailsFastUnset(t *testing.T) {
 		t.Fatal("unset slot should fail, not block")
 	}
 }
+
+// stop and return_to_base both send gohome. A gohome that never went out
+// leaves the run paused, so the pause stays.
+func TestFailedGohomeKeepsThePause(t *testing.T) {
+	for _, cmd := range []string{"stop", "turn_off", "return_to_base"} {
+		h := &haBridge{srv: &server{local: &Local{}}}
+		h.setPaused(true)
+		if err := h.vacuumCommand(t.Context(), cmd); err == nil {
+			t.Fatalf("%s: gohome with no channel should fail", cmd)
+		}
+		if !h.wasPaused() {
+			t.Errorf("%s: pause cleared although gohome failed", cmd)
+		}
+	}
+}
+
+// A docked record already on the channel at the pause is history, even when
+// the poll reads it after the pause. Only a newer record ends the run.
+func TestDockedRecordFromBeforeThePauseKeepsIt(t *testing.T) {
+	later := time.Now().Add(time.Hour)
+	for _, c := range []struct {
+		name string
+		seq  uint64
+		want bool
+	}{
+		{"same seq as at the pause", 7, true},
+		{"published after the pause", 8, false},
+	} {
+		l := &Local{available: true, workState: "docked", workAt: later, workSeq: c.seq, workSeqOK: true}
+		h := &haBridge{srv: &server{local: l}}
+		h.markPaused(7, true)
+		if got := h.wasPaused(); got != c.want {
+			t.Errorf("%s: wasPaused = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

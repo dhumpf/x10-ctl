@@ -117,6 +117,8 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 		Hour     int    `json:"hour"`
 		Minute   int    `json:"minute"`
 		WeekBits int    `json:"week_bits"`
+		// CreateTime is the record the caller saw. Optional, see sameRecord.
+		CreateTime uint64 `json:"create_time"`
 		// add only
 		Rooms     []int `json:"rooms"`
 		CleanType *int  `json:"clean_type"`
@@ -184,7 +186,7 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	answered, err := s.sendTimer(ctx, method, timer)
+	answered, err := s.sendTimerIf(ctx, method, timer, sameRecord(int(body.ID), body.CreateTime))
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -199,7 +201,7 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 	sch, err := readSchedules()
 	out := map[string]any{"ok": true, "action": body.Action, "id": body.ID, "bus": "local"}
 	if !answered {
-		out["warning"] = "sent, but the robot did not answer in time"
+		out["warning"] = "sent, but no answer from the robot was seen"
 	}
 	if err == nil {
 		out["schedules"] = sch
@@ -337,8 +339,9 @@ func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		ID    int            `json:"id"`
-		Rooms []ScheduleRoom `json:"rooms"`
+		ID         int            `json:"id"`
+		Rooms      []ScheduleRoom `json:"rooms"`
+		CreateTime uint64         `json:"create_time"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json"})
@@ -394,7 +397,7 @@ func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	answered, err := s.sendTimer(ctx, timerModify, encodeTimerInfo(cur))
+	answered, err := s.sendTimerIf(ctx, timerModify, encodeTimerInfo(cur), sameRecord(body.ID, body.CreateTime))
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -411,7 +414,7 @@ func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
 	}
 	reply := map[string]any{"ok": true, "bus": "local", "schedule": after}
 	if !answered {
-		reply["warning"] = "sent, but the robot did not answer in time"
+		reply["warning"] = "sent, but no answer from the robot was seen"
 	}
 	writeJSON(w, http.StatusOK, reply)
 }

@@ -80,6 +80,9 @@ type Local struct {
 	lastErr   string
 	workState string
 	workAt    time.Time
+	// workSeq is the publisher seq of the record workState came from.
+	workSeq   uint64
+	workSeqOK bool
 	pose      *RobotPose
 	poseSeen  time.Time
 	poseWant  time.Time
@@ -540,6 +543,7 @@ func (l *Local) WatchStatus(stop <-chan struct{}) {
 			if st, ok := statusOf(rec); ok && fresh {
 				l.mu.Lock()
 				l.workState, l.workAt = st, time.Now()
+				l.workSeq, l.workSeqOK = seq, hasSeq
 				l.mu.Unlock()
 			}
 		}
@@ -640,6 +644,23 @@ func (l *Local) reportsSince() (work string, workAt time.Time, b Battery, batAt 
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return l.workState, l.workAt, l.battery, l.seen
+}
+
+// workSeqOf is the publisher seq behind the current work state.
+func (l *Local) workSeqOf() (uint64, bool) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.workSeq, l.workSeqOK
+}
+
+// statusSeqNow is the seq of the newest status record on the channel, read or
+// not. A report with this seq was published before now.
+func (l *Local) statusSeqNow() (uint64, bool) {
+	rec, err := mdsNewest(mdsStatusNotify)
+	if err != nil {
+		return 0, false
+	}
+	return recordSeq(rec)
 }
 
 func (l *Local) Battery() Battery {
