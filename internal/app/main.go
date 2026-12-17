@@ -101,7 +101,13 @@ func Run() {
 	strays, err := strayScheduleTimers()
 	if err != nil {
 		log.Printf("schedule: read strays, nothing moved: %v", err)
-	} else {
+	} else if len(strays) > 0 {
+		// Record the armed strays before their files move. A crash between the
+		// move and the disarm would otherwise leave a timer armed with nothing
+		// on disk, this boot, to find it by.
+		if serr := saveArmed(loadArmed().merge(armedAfter(strays, disarmResult{}, false))); serr != nil {
+			log.Printf("schedule: pre-quarantine armed record not saved: %v", serr)
+		}
 		quarantineStrays(strays)
 	}
 
@@ -172,14 +178,16 @@ func Run() {
 	// What an earlier start in this boot left armed is still armed.
 	s.strayArmed = loadArmed()
 	if len(strays) > 0 {
-		var now strayArmed
+		var now, resolved strayArmed
 		if local.Available() {
 			log.Printf("schedule: disarming %d stray timer(s) before serving", len(strays))
-			now = s.disarmStrays(strays)
+			now, resolved = s.disarmStrays(strays)
 		} else {
 			now = armedAfter(strays, disarmResult{}, false)
 		}
-		s.strayArmed = s.strayArmed.merge(now)
+		// Drop what this run resolved before merging, so a confirmed DELETE does
+		// not come back through the saved state.
+		s.strayArmed = s.strayArmed.merge(now).without(resolved)
 		if err := saveArmed(s.strayArmed); err != nil {
 			log.Printf("schedule: armed strays not saved: %v", err)
 		}
@@ -212,7 +220,10 @@ func Run() {
 			if err != nil {
 				log.Fatalf("ha: %v", err)
 			}
-			*haPass = strings.TrimSpace(string(b))
+			// Keep the password bytes as they are, dropping only one trailing
+			// line terminator the editor or `echo` left. Trimming all space
+			// would change a password that ends in one.
+			*haPass = strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r")
 		}
 		startHA(&haConfig{
 			srv: s, sn: *sn, disc: d,

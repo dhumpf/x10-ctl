@@ -106,16 +106,31 @@ func paramsApplied(want []RoomDetail, enable, smart *bool) func(*RoomsView) bool
 			return false
 		}
 		got := map[int]*RoomParams{}
+		order := map[int]int{}
 		for _, r := range v.Rooms {
 			got[r.ID] = r.Params
+			order[r.ID] = r.Order
 		}
 		for _, w := range want {
+			// Order is sent whenever it is positive, with or without params, so
+			// verify it on its own rather than only inside the params branch.
+			if w.Order > 0 && order[w.ID] != w.Order {
+				return false
+			}
 			if w.Params == nil {
 				continue
 			}
 			g := got[w.ID]
 			if g == nil || g.CleanType != w.Params.CleanType || g.Fan != w.Params.Fan ||
 				g.MopWater != w.Params.MopWater || g.CleanExtent != w.Params.CleanExtent {
+				return false
+			}
+			// CornerClean and CleanTimes are transmitted only when set, so
+			// verify each only when it was sent.
+			if w.Params.CornerClean != 0 && g.CornerClean != w.Params.CornerClean {
+				return false
+			}
+			if w.Params.CleanTimes > 0 && g.CleanTimes != w.Params.CleanTimes {
 				return false
 			}
 		}

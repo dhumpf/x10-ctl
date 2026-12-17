@@ -38,8 +38,9 @@ type server struct {
 
 	// Command sequence. Used to live on Cloud, which made every bus command
 	// depend on a broker client existing just to get a number.
-	seq    atomic.Uint64
-	addSem chan struct{} // one TimerRequest in flight, see timerSlot
+	seq       atomic.Uint64
+	addSem    chan struct{} // one TimerRequest in flight, see timerSlot
+	lastAddCT uint64        // last create_time stamped on an ADD, bumped under addSem so two adds never share one
 	// strayArmed is set once at startup, before anything serves. See disarmStrays.
 	strayArmed strayArmed
 	// roomMu makes x10-ctl one writer of rooms_param.yaml: each map edit holds

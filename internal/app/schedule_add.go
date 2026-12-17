@@ -44,6 +44,10 @@ type scheduleAddRequest struct {
 	Fan       *int  `json:"fan"`
 	MopWater  *int  `json:"mop_water"`
 	Enabled   *bool `json:"enabled"`
+	// MapID, when set, is the map the room ids were picked from. The add is
+	// refused if the active map has changed since, so a room id is never
+	// resolved against a different map.
+	MapID *int `json:"map_id"`
 }
 
 // Defaults match the two records the vendor app wrote: vacuum and mop,
@@ -300,6 +304,12 @@ func (s *server) sendAdd(ctx context.Context, rec *ScheduleFull) (success, answe
 		return false, false, err
 	}
 	defer release()
+	// Under the slot, make this record's create_time unique. Two adds in the
+	// same millisecond would otherwise share it, and addedID could then name
+	// the wrong new slot.
+	rec.CreateTime = bumpCreateTime(s.lastAddCT, rec.CreateTime)
+	rec.RenewTime = rec.CreateTime
+	s.lastAddCT = rec.CreateTime
 	read := func() ([]byte, error) { return mdsNewest(mdsTimerResponse) }
 	before, err := snapshotReply(ctx, read)
 	if err != nil {
@@ -317,6 +327,10 @@ func (s *server) scheduleAdd(w http.ResponseWriter, r *http.Request, req schedul
 	view, err := readRoomDetails()
 	if err != nil {
 		replyErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	if req.MapID != nil && *req.MapID != view.MapID {
+		replyErr(w, http.StatusConflict, fmt.Errorf("the active map is now #%d, not the #%d the room list was picked from: reopen the room picker and confirm the rooms", view.MapID, *req.MapID))
 		return
 	}
 	user := ""
@@ -370,13 +384,27 @@ func (s *server) scheduleAdd(w http.ResponseWriter, r *http.Request, req schedul
 	writeJSON(w, http.StatusOK, out)
 }
 
-// addedID finds the record an ADD created: a slot id not in had, at rec's
-// time and days. The robot picks the id, so this is the only way to name it.
+// addedID finds the record an ADD created: a slot id not in had whose
+// create_time is the one this ADD sent. The robot keeps our create_time, so it
+// names the record even when another ADD shares the time and days. With no
+// create_time to match, the caller keeps its warning rather than guess.
 func addedID(had map[int]bool, sch []Schedule, rec *ScheduleFull) (int, bool) {
+	if rec.CreateTime == 0 {
+		return 0, false
+	}
 	for _, sc := range sch {
-		if !had[sc.ID] && sc.Hour == rec.Hour && sc.Minute == rec.Minute && sc.WeekBits == rec.WeekBits {
+		if !had[sc.ID] && sc.CreateTime == rec.CreateTime {
 			return sc.ID, true
 		}
 	}
 	return 0, false
+}
+
+// bumpCreateTime keeps create_time strictly increasing across adds, so two in
+// the same millisecond never share one. Called under the timer slot.
+func bumpCreateTime(last, want uint64) uint64 {
+	if want <= last {
+		return last + 1
+	}
+	return want
 }

@@ -590,7 +590,7 @@ func parseTimerCustom(b []byte, s *ScheduleFull) {
 // disarmStrays deletes the timers stray schedule files armed at boot. It runs
 // before HTTP, HA and the extensions start, so no ADD can take an id while it
 // works. It returns what may still fire in this boot.
-func (s *server) disarmStrays(strays []strayTimer) strayArmed {
+func (s *server) disarmStrays(strays []strayTimer) (now, resolved strayArmed) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	del := func(ctx context.Context, id uint64) (bool, bool, error) {
@@ -618,5 +618,18 @@ func (s *server) disarmStrays(strays []strayTimer) strayArmed {
 	if res.Err != nil {
 		log.Printf("schedule: disarm strays: %v", res.Err)
 	}
-	return armedAfter(strays, res, true)
+	// resolved is what this run confirmed deleted, by id and by file, so the
+	// caller can drop it from a saved armed set instead of re-adding it.
+	resolved.IDs = res.Disarmed
+	done := map[int]bool{}
+	for _, id := range res.Disarmed {
+		done[id] = true
+	}
+	for _, st := range strays {
+		if st.ID > 0 && done[st.ID] {
+			resolved.Files = append(resolved.Files, st.File)
+		}
+	}
+	now = armedAfter(strays, res, true)
+	return now, resolved
 }

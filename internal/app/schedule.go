@@ -299,6 +299,31 @@ func (a strayArmed) merge(b strayArmed) strayArmed {
 	return out
 }
 
+// without drops the ids and files resolved this run, so a confirmed DELETE or a
+// re-read unread file is not carried back into the saved armed set by a merge.
+func (a strayArmed) without(b strayArmed) strayArmed {
+	drop := map[int]bool{}
+	for _, id := range b.IDs {
+		drop[id] = true
+	}
+	dropF := map[string]bool{}
+	for _, f := range b.Files {
+		dropF[f] = true
+	}
+	var out strayArmed
+	for _, id := range a.IDs {
+		if !drop[id] {
+			out.IDs = append(out.IDs, id)
+		}
+	}
+	for _, f := range a.Files {
+		if !dropF[f] {
+			out.Files = append(out.Files, f)
+		}
+	}
+	return out
+}
+
 // bootIDPath names the running boot. The kernel draws a new one at every boot,
 // which is when robotapp drops the stray timers.
 var bootIDPath = "/proc/sys/kernel/random/boot_id"
@@ -347,7 +372,29 @@ func saveArmed(a strayArmed) error {
 	if err := os.MkdirAll(scheduleQuarantine, 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(armedFile(), b, 0o600)
+	// Write a temp file, flush it, then rename, so a partial write never
+	// replaces a good record with one that fails to parse on the next start,
+	// and a power cut cannot leave the renamed file unflushed and empty.
+	tmp := armedFile() + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, armedFile())
 }
 
 // armedAfter lists what disarm left armed. With no robot bus, every id is.

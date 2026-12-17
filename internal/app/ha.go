@@ -699,20 +699,21 @@ func (h *haBridge) markPaused(seq uint64, seqOK bool) {
 }
 
 // A run that ended elsewhere (app stop, finished) leaves the robot docked. The
-// remembered pause is stale then and a resume would do nothing. Only reports
-// received after the pause count, and a docked record already on the channel
-// at the pause does not, even if read later: pausedSeq is its seq. A mid-run
-// recharge reports raw cleaning below full, so it keeps the pause. Full on the
-// dock counts only from 30 s after the pause, so readings from around the
-// pause itself do not clear it.
+// remembered pause is stale then and a resume would do nothing. A docked
+// record ends the run only when its publisher seq is past pausedSeq: a record
+// at or before it is pre-pause history, even when the poll reads it later. With
+// no seq baseline to trust, the pause is kept and only a full-on-dock battery
+// reading ends it, since receipt time alone is not proof of a newer report. A
+// mid-run recharge reports raw cleaning below full, so it keeps the pause. Full
+// on the dock counts only from 30 s after the pause.
 func runOver(l *Local, since time.Time, pausedSeq uint64, pausedSeqOK bool) bool {
-	raw, workAt, b, batAt := l.reportsSince()
+	raw, _, b, batAt, seq, seqOK := l.reportsSince()
 	switch raw {
 	case "docked":
-		if seq, ok := l.workSeqOf(); ok && pausedSeqOK && seq == pausedSeq {
-			return false
+		if seqOK && pausedSeqOK {
+			return seq > pausedSeq
 		}
-		return workAt.After(since)
+		return false
 	case "cleaning":
 		return b.Valid && b.ChargeState > 0 && b.Level >= 100 && batAt.After(since.Add(dockGrace))
 	}
@@ -720,15 +721,21 @@ func runOver(l *Local, since time.Time, pausedSeq uint64, pausedSeqOK bool) bool
 }
 
 func (h *haBridge) wasPaused() bool {
-	// Forget the pause only on evidence the run is over: a raw docked report, or
-	// a stale "cleaning" with the robot full on its dock. A mid-run recharge
-	// stays below full, so it keeps the pause.
+	// Forget the pause only on evidence the run is over: a docked report past
+	// the pause baseline, or a stale "cleaning" with the robot full on its
+	// dock. A mid-run recharge stays below full, so it keeps the pause.
 	h.mu.Lock()
 	since, pseq, pseqOK := h.pausedAt, h.pausedSeq, h.pausedSeqOK
 	h.mu.Unlock()
 	if h.srv.local.Available() && runOver(h.srv.local, since, pseq, pseqOK) {
-		h.setPaused(false)
-		return false
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		// Clear only if no newer pause landed while runOver ran, or that pause
+		// would be wiped and start would wrongly resume.
+		if h.pausedAt.Equal(since) {
+			h.paused = false
+		}
+		return h.paused
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()

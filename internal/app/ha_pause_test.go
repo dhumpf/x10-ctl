@@ -23,7 +23,7 @@ func TestPauseClearsOnlyWhenTheRunIsOver(t *testing.T) {
 		{"paused", "paused", later, full, true},
 		{"recharging mid-run", "cleaning", later, low, true},
 		{"finished, full on the dock", "cleaning", later, full, false},
-		{"robot says docked", "docked", later, low, false},
+		{"docked with no seq baseline keeps the pause", "docked", later, low, true},
 		{"docked report from before the pause", "docked", earlier, low, true},
 		{"full battery read before the pause", "cleaning", earlier, full, true},
 	} {
@@ -86,6 +86,7 @@ func TestDockedRecordFromBeforeThePauseKeepsIt(t *testing.T) {
 		seq  uint64
 		want bool
 	}{
+		{"older than the pause, read late", 6, true},
 		{"same seq as at the pause", 7, true},
 		{"published after the pause", 8, false},
 	} {

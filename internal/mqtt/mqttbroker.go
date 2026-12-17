@@ -266,7 +266,10 @@ func (b *BrokerBus) dispatch(c *brokerConn, pkt packet) error {
 		// read deadline, and Publish would deliver every command twice.
 		b.mu.Lock()
 		for o := range b.clients {
-			if o != c && o.clientID == id {
+			// o.connected guards against dropping a socket still in its own
+			// handshake: its clientID is still "", which an empty-id CONNECT
+			// would otherwise match.
+			if o != c && o.connected && o.clientID == id {
 				log.Printf("mqtt broker: dropping stale session for client_id=%q", id)
 				_ = o.conn.Close()
 				delete(b.clients, o)

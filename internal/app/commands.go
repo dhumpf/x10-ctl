@@ -110,9 +110,19 @@ func (s *server) handleCommand(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
 
-		if via, err := s.runMethod(ctx, body.Cmd, method); err == nil {
+		via, err := s.runMethod(ctx, body.Cmd, method)
+		if err == nil {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok": true, "command": body.Cmd, "bus": via, "method": method,
+			})
+			return
+		}
+		if via != "" {
+			// A real channel was tried and failed. Report that rather than
+			// masking it with the broken 9668 route below. Only when no mds or
+			// broker is configured (via empty) does the legacy path apply.
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": false, "command": body.Cmd, "error": err.Error(), "bus": via,
 			})
 			return
 		}

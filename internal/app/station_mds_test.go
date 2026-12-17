@@ -87,3 +87,20 @@ func TestMdsRingRecordsSkipsTornStart(t *testing.T) {
 		t.Errorf("an offset off the chain returned %q", got)
 	}
 }
+
+// A header newest offset past the copied ring is rejected at once, not walked
+// one pass at a time up to billions.
+func TestMdsRingRecordsRejectsBadOffset(t *testing.T) {
+	ring := make([]byte, 64)
+	binary.LittleEndian.PutUint32(ring[0:], 4)
+	copy(ring[4:], []byte{1, 2, 3, 4})
+	if got := mdsRingRecords(ring, 0, 8); len(got) != 1 {
+		t.Fatalf("valid newest 0: want 1 record, got %d", len(got))
+	}
+	if got := mdsRingRecords(ring, 0x7fffffff, 8); got != nil {
+		t.Error("out-of-range newest should return nil")
+	}
+	if got := mdsRingRecords(ring, -1, 8); got != nil {
+		t.Error("negative newest should return nil")
+	}
+}

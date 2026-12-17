@@ -55,18 +55,23 @@ async function send(cmd,el){
   setTimeout(refresh,1500); // the 15 s poll would show the new state late
 }
 function set(id,v){const e=document.getElementById(id); if(e) e.textContent=v||'-';}
+// A post-command refresh and the 15 s poll can be in flight at once. A response
+// paints only if it is newer than the last one that painted, so a stale
+// response finishing late cannot put pre-command state back on screen, and a
+// slow but newest response still lands (the panel never freezes).
+let refreshSeq=0, paintedSeq=0;
 async function refresh(){
+  const myseq=++refreshSeq;
   try{const j=await (await fetch('/api/status')).json();
+     if(myseq<paintedSeq) return; paintedSeq=myseq;
      set('s-sn', j.device_sn); set('s-host', j.host);
      const bd=j.battery_detail;
      let bat = j.battery>=0 ? j.battery+'%' : '-';
      if(bd&&bd.valid){
-       bat += ' \u00b7 '+(bd.millivolts/1000).toFixed(1)+' V';
        // charge_state 1 is a charge in progress, 2 is on the dock with the pack
        // full. Both mean docked; only one of them means current is flowing.
        if(bd.charge_state===1) bat += ' \u00b7 charging';
        else if(bd.charge_state>0) bat += ' \u00b7 on dock';
-       if(bd.charge_error||bd.discharge_error||bd.charging_chip_error) bat += ' \u00b7 FAULT';
      } else if(j.battery_source==='mqtt') bat += ' (dp)';
      set('s-bat', bat);
      // A state derived from the charge state disagrees with the last report,
@@ -93,6 +98,7 @@ async function refresh(){
      else{document.getElementById('dot').classList.remove('on');
        set('s-name', j.error||'unreachable');}
   }catch(e){
+    if(myseq<paintedSeq) return; paintedSeq=myseq;
     // x10-ctl itself is gone: nothing below is live any more.
     set('s-name','unreachable');
     ['s-bat','s-state','s-local','s-mqtt'].forEach(id=>set(id,'-'));
@@ -431,6 +437,17 @@ function drawSchedules(){
         if(confirm('Delete schedule '+s.id+' ('+s.at+')?'))
           schAction({id:s.id,create_time:s.create_time,action:'delete'},'deleted');
       };
+
+      // Without a create_time the record cannot be named, so an edit could land
+      // on a slot that was replaced since the list loaded. Turn editing off for
+      // that record and say why rather than send an unguarded change.
+      if(!s.create_time){
+        [...d.querySelectorAll('button'), ...ed.querySelectorAll('button')]
+          .forEach(b=>{ b.disabled=true; });
+        const n=document.createElement('div'); n.className='note';
+        n.textContent='No create_time from the robot for this schedule, so editing is off to avoid touching a slot that was replaced. Reboot the robot or recreate it.';
+        d.appendChild(n);
+      }
     });
     list.querySelectorAll('button[data-id]').forEach(b=>{
       b.onclick=()=>{
@@ -485,6 +502,7 @@ function drawNewSchedule(names){
     btn.disabled=true;
     fetch('/api/schedule',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({action:'add',hour:+t[0],minute:+t[1],week_bits:bits,rooms:ids,
+        map_id:(roomSetView&&roomSetView.map_id),
         clean_type:+document.getElementById('snType').value,
         fan:+document.getElementById('snFan').value,
         mop_water:+document.getElementById('snMop').value})})
