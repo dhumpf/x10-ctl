@@ -122,6 +122,7 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 		Fan       *int  `json:"fan"`
 		MopWater  *int  `json:"mop_water"`
 		Enabled   *bool `json:"enabled"`
+		MapID     *int  `json:"map_id"`
 	}
 	if !postJSON(w, r, &body) {
 		return
@@ -131,6 +132,7 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 		s.scheduleAdd(w, r, scheduleAddRequest{
 			Hour: body.Hour, Minute: body.Minute, WeekBits: body.WeekBits, Rooms: body.Rooms,
 			CleanType: body.CleanType, Fan: body.Fan, MopWater: body.MopWater, Enabled: body.Enabled,
+			MapID: body.MapID,
 		})
 		return
 	}
