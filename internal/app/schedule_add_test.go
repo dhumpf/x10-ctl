@@ -237,11 +237,11 @@ func TestAwaitTakesFreshRefusalWithSameSeq(t *testing.T) {
 // channel that does not exist yet counts as empty.
 func TestSnapshotReplyUnknownIsAnError(t *testing.T) {
 	fail := func() ([]byte, error) { return nil, errors.New("torn ring") }
-	if _, err := snapshotReply(fail); err == nil {
+	if _, err := snapshotReply(context.Background(), fail); err == nil {
 		t.Fatal("unreadable channel accepted as an empty snapshot")
 	}
 	missing := func() ([]byte, error) { return nil, fmt.Errorf("mds x: %w", syscall.ENOENT) }
-	if b, err := snapshotReply(missing); err != nil || b != nil {
+	if b, err := snapshotReply(context.Background(), missing); err != nil || b != nil {
 		t.Fatalf("missing channel: got %v %v, want empty snapshot", b, err)
 	}
 	n := 0
@@ -252,7 +252,7 @@ func TestSnapshotReplyUnknownIsAnError(t *testing.T) {
 		}
 		return []byte{1}, nil
 	}
-	if b, err := snapshotReply(flaky); err != nil || len(b) != 1 {
+	if b, err := snapshotReply(context.Background(), flaky); err != nil || len(b) != 1 {
 		t.Fatalf("retry: got %v %v", b, err)
 	}
 }
@@ -261,7 +261,7 @@ func TestSnapshotReplyUnknownIsAnError(t *testing.T) {
 // or the first add after a robot boot would always be refused.
 func TestSnapshotReplyEmptyRingIsEmpty(t *testing.T) {
 	empty := func() ([]byte, error) { return nil, fmt.Errorf("mds x: %w", errMDSEmpty) }
-	if b, err := snapshotReply(empty); err != nil || b != nil {
+	if b, err := snapshotReply(context.Background(), empty); err != nil || b != nil {
 		t.Fatalf("empty ring: got %v %v, want empty snapshot", b, err)
 	}
 }
@@ -290,40 +290,18 @@ func TestSameRecordRefusesAReusedSlot(t *testing.T) {
 	}
 }
 
-// Two adds in the same millisecond still get distinct create_times.
-func TestBumpCreateTimeStaysUnique(t *testing.T) {
-	cases := []struct{ last, want, out uint64 }{
-		{0, 100, 100},
-		{100, 100, 101},
-		{100, 50, 101},
-		{100, 200, 200},
-	}
-	for _, c := range cases {
-		if got := bumpCreateTime(c.last, c.want); got != c.out {
-			t.Errorf("bumpCreateTime(%d,%d) = %d, want %d", c.last, c.want, got, c.out)
-		}
-	}
-}
-
-// An unanswered ADD is matched on disk by its create_time, not its time slot.
+// An unanswered ADD is matched on disk: a new slot id at the requested time.
 func TestAddedIDFindsTheNewRecord(t *testing.T) {
-	rec := &ScheduleFull{Hour: 9, Minute: 30, WeekBits: 42, CreateTime: 1765000000123}
+	rec := &ScheduleFull{Hour: 9, Minute: 30, WeekBits: 42}
 	had := map[int]bool{1: true}
-	sch := []Schedule{{ID: 1, CreateTime: 1765000000001}, {ID: 2, CreateTime: 1765000000123}}
+	sch := []Schedule{{ID: 1, Hour: 9, Minute: 30, WeekBits: 42}, {ID: 2, Hour: 9, Minute: 30, WeekBits: 42}}
 	if id, ok := addedID(had, sch, rec); !ok || id != 2 {
 		t.Fatalf("want id 2, got %d %v", id, ok)
 	}
 	if _, ok := addedID(had, sch[:1], rec); ok {
 		t.Fatal("found a new record where there is none")
 	}
-	// A concurrent ADD at the same time and days, but with its own create_time,
-	// is not mistaken for this one.
-	other := []Schedule{{ID: 3, Hour: 9, Minute: 30, WeekBits: 42, CreateTime: 1765000000999}}
-	if _, ok := addedID(had, other, rec); ok {
-		t.Fatal("matched another ADD's record")
-	}
-	// With no create_time to match, the warning is kept.
-	if _, ok := addedID(had, sch, &ScheduleFull{Hour: 9, Minute: 30, WeekBits: 42}); ok {
-		t.Fatal("matched without a create_time")
+	if _, ok := addedID(had, []Schedule{{ID: 3, Hour: 10, WeekBits: 42}}, rec); ok {
+		t.Fatal("matched a record at another time")
 	}
 }

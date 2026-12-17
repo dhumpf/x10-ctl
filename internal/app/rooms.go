@@ -8,7 +8,6 @@ package app
 
 import (
 	"bufio"
-	"encoding/json"
 	"github.com/dhumpf/x10-ctl/internal/cloud"
 	"github.com/dhumpf/x10-ctl/internal/dp"
 	"github.com/dhumpf/x10-ctl/internal/pb"
@@ -110,7 +109,7 @@ func readRooms() ([]Room, string, error) {
 func (s *server) handleRooms(w http.ResponseWriter, r *http.Request) {
 	rooms, mapName, err := readRooms()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	meta, _ := readMapMeta()
@@ -143,17 +142,12 @@ func roomsParam(rooms []int, mapID, cleanTimes uint64) []byte {
 
 // handleRoomClean starts a room-selective clean over whichever channel is up.
 func (s *server) handleRoomClean(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST only"})
-		return
-	}
 	var body struct {
 		Rooms      []int  `json:"rooms"`
 		MapID      uint64 `json:"map_id"`
 		CleanTimes uint64 `json:"clean_times"`
 	}
-	if err := decodeJSON(w, r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json"})
+	if !postJSON(w, r, &body) {
 		return
 	}
 	if len(body.Rooms) == 0 {
@@ -163,7 +157,7 @@ func (s *server) handleRoomClean(w http.ResponseWriter, r *http.Request) {
 	if body.MapID == 0 {
 		meta, err := readMapMeta()
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		body.MapID = uint64(meta.ID)
@@ -172,12 +166,45 @@ func (s *server) handleRoomClean(w http.ResponseWriter, r *http.Request) {
 		body.CleanTimes = 1
 	}
 
-	// Parameters first, then the start. Without this the room's stored settings
-	// win, and AI automation stores sweep_and_mop - see docs/app-control.md.
-	if set, err := readSettings(); err == nil {
-		rp := make([]cloud.RoomParam, 0, len(body.Rooms))
-		for _, id := range body.Rooms {
-			p := cloud.RoomParam{ID: id, CleanTimes: int(body.CleanTimes)}
+	// Parameters first, then the start. The robot persists DP 170, so each
+	// room goes out with its own stored values. See roomCleanParams.
+	s.sendRoomCleanParams(body.MapID, body.Rooms)
+
+	param := roomsParam(body.Rooms, body.MapID, body.CleanTimes)
+	via, err := s.modeCtrlParam(r, dp.MethodRoomClean, param)
+	if err != nil {
+		replyErr(w, http.StatusOK, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "command": "roomclean", "bus": via,
+		"rooms": body.Rooms, "map_id": body.MapID, "clean_times": body.CleanTimes,
+	})
+}
+
+// roomCleanParams builds the DP 170 rooms for a room clean. A room with
+// stored per-room values keeps them, because the robot persists what is sent.
+// A room without any gets the global settings, and a room with neither is
+// left out. The run's own repeat count is not part of it, see sendRoomCleanParams.
+func roomCleanParams(rooms []int, stored *RoomsView, set *CleanSettings) []cloud.RoomParam {
+	own := map[int]*RoomParams{}
+	if stored != nil {
+		for _, r := range stored.Rooms {
+			if r.Params != nil {
+				own[r.ID] = r.Params
+			}
+		}
+	}
+	out := make([]cloud.RoomParam, 0, len(rooms))
+	for _, id := range rooms {
+		p := cloud.RoomParam{ID: id, CleanTimes: 1}
+		if rp, ok := own[id]; ok {
+			p.CleanType, p.Suction, p.Water = rp.CleanType, rp.Fan, rp.MopWater
+			p.CornerClean, p.Intensity = rp.CornerClean, rp.CleanExtent
+			if rp.CleanTimes > 0 {
+				p.CleanTimes = rp.CleanTimes
+			}
+		} else if set != nil {
 			if set.CleanType != nil {
 				p.CleanType = *set.CleanType
 			}
@@ -190,25 +217,51 @@ func (s *server) handleRoomClean(w http.ResponseWriter, r *http.Request) {
 			if set.Extent != nil {
 				p.Intensity = *set.Extent
 			}
-			rp = append(rp, p)
+		} else {
+			continue
 		}
-		if err := s.cloud.SendRoomParams(body.MapID, rp); err != nil {
-			log.Printf("roomclean: per-room params not sent (%v); the room's own settings will win", err)
-		}
+		out = append(out, p)
 	}
-
-	param := roomsParam(body.Rooms, body.MapID, body.CleanTimes)
-	via, err := s.modeCtrlParam(r, dp.MethodRoomClean, param)
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "command": "roomclean", "bus": via,
-		"rooms": body.Rooms, "map_id": body.MapID, "clean_times": body.CleanTimes,
-	})
+	return out
 }
 
-func decodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
-	return json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(v)
+// cleanParamsForMap builds DP 170 for a clean on mapID. Stored values belong to
+// the live map. For any other map, or with the live map unknown, nothing is
+// sent: the robot persists DP 170, so global values would overwrite that
+// map's own.
+func cleanParamsForMap(mapID, liveID uint64, liveKnown bool, rooms []int, stored *RoomsView, set *CleanSettings) []cloud.RoomParam {
+	if !liveKnown || mapID != liveID {
+		return nil
+	}
+	if stored != nil && uint64(stored.MapID) != mapID {
+		return nil
+	}
+	return roomCleanParams(rooms, stored, set)
+}
+
+// sendRoomCleanParams reads both sources and sends DP 170. A failure is
+// logged only: a clean with stale parameters still cleans.
+// The run's own repeat count goes only in the start command: DP 170 persists,
+// so a count sent here would become the room's default.
+func (s *server) sendRoomCleanParams(mapID uint64, rooms []int) {
+	// No map edit of ours is sent between the read and the send. DP 170 goes
+	// over MQTT and edits over mds, so the robot's own order is not ours to set.
+	s.roomMu.Lock()
+	defer s.roomMu.Unlock()
+	stored, err := readRoomDetails()
+	if err != nil {
+		stored = nil
+	}
+	set, err := readSettings()
+	if err != nil {
+		set = nil
+	}
+	live, err := currentMapID()
+	rp := cleanParamsForMap(mapID, uint64(live), err == nil && live > 0, rooms, stored, set)
+	if len(rp) == 0 {
+		return
+	}
+	if err := s.cloud.SendRoomParams(mapID, rp); err != nil {
+		log.Printf("roomclean: per-room params not sent (%v)", err)
+	}
 }

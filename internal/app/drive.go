@@ -97,7 +97,7 @@ func (s *server) handleMove(w http.ResponseWriter, r *http.Request) {
 
 	via, err := s.remoteCtrl(ctx, dir)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	// Parking is a separate request. BRAKE deliberately stays in remote mode -

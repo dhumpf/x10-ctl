@@ -31,6 +31,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/dhumpf/x10-ctl/internal/pb"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -107,10 +108,6 @@ func (s *server) scheduleFull(ctx context.Context, id int) (*ScheduleFull, error
 }
 
 func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST only"})
-		return
-	}
 	var body struct {
 		ID       uint64 `json:"id"`
 		Action   string `json:"action"`
@@ -126,8 +123,7 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 		MopWater  *int  `json:"mop_water"`
 		Enabled   *bool `json:"enabled"`
 	}
-	if err := decodeJSON(w, r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json"})
+	if !postJSON(w, r, &body) {
 		return
 	}
 	action := strings.ToLower(strings.TrimSpace(body.Action))
@@ -170,7 +166,7 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 		// silently dropped by the robot. Rebuild from the live record.
 		cur, err := s.scheduleFull(r.Context(), int(body.ID))
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusBadRequest, err)
 			return
 		}
 		cur.Hour, cur.Minute, cur.WeekBits = body.Hour, body.Minute, body.WeekBits
@@ -186,9 +182,9 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	answered, err := s.sendTimerIf(ctx, method, timer, sameRecord(int(body.ID), body.CreateTime))
+	success, answered, err := s.sendTimerIf(ctx, method, timer, sameRecord(int(body.ID), body.CreateTime))
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 
@@ -200,13 +196,16 @@ func (s *server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	sch, err := readSchedules()
 	out := map[string]any{"ok": true, "action": body.Action, "id": body.ID, "bus": "local"}
+	// Not an error: whether open and close have a nonzero ok code is unchecked.
 	if !answered {
 		out["warning"] = "sent, but no answer from the robot was seen"
+	} else if !success {
+		out["warning"] = "the robot answered with a nonzero result"
 	}
 	if err == nil {
 		out["schedules"] = sch
 	} else {
-		out["warning"] = fmt.Sprintf("sent, but could not re-read schedules: %v", err)
+		out["readback_error"] = fmt.Sprintf("could not re-read schedules: %v", err)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -240,16 +239,6 @@ func encodeTimerInfo(s *ScheduleFull) []byte {
 		}
 		return pb.FieldVarint(num, 1)
 	}
-	// An enum wrapped in its own submessage, the shape used throughout these
-	// protos: present-but-empty means the zero value, absent means unset.
-	enumMsg := func(num uint64, v int) []byte {
-		var inner []byte
-		if v != 0 {
-			inner = pb.FieldVarint(1, uint64(v))
-		}
-		return pb.FieldBytes(num, inner)
-	}
-
 	// ADD sends no Id: the robot assigns one (see schedule_add.go).
 	var info []byte
 	if s.ID != 0 {
@@ -302,21 +291,7 @@ func encodeTimerInfo(s *ScheduleFull) []byte {
 		if order != 0 {
 			room = append(room, pb.FieldVarint(2, uint64(order))...)
 		}
-		room = append(room, enumMsg(6, r.CleanType)...)
-		room = append(room, enumMsg(7, r.Fan)...)
-		// MopMode carries level and corner_clean together.
-		var mop []byte
-		if r.MopWater != 0 {
-			mop = pb.FieldVarint(1, uint64(r.MopWater))
-		}
-		if r.CornerClean != 0 {
-			mop = append(mop, pb.FieldVarint(2, uint64(r.CornerClean))...)
-		}
-		room = append(room, pb.FieldBytes(8, mop)...)
-		room = append(room, enumMsg(9, r.CleanExtent)...)
-		if r.CleanTimes > 0 {
-			room = append(room, pb.FieldVarint(10, uint64(r.CleanTimes))...)
-		}
+		room = append(room, r.RoomParams.encodeCustom(6)...)
 		rooms = append(rooms, pb.FieldBytes(3, room)...)
 	}
 
@@ -334,17 +309,12 @@ func encodeTimerInfo(s *ScheduleFull) []byte {
 
 // handleScheduleRooms replaces which rooms a schedule cleans, and in what order.
 func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST only"})
-		return
-	}
 	var body struct {
 		ID         int            `json:"id"`
 		Rooms      []ScheduleRoom `json:"rooms"`
 		CreateTime uint64         `json:"create_time"`
 	}
-	if err := decodeJSON(w, r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "bad json"})
+	if !postJSON(w, r, &body) {
 		return
 	}
 	if body.ID <= 0 || len(body.Rooms) == 0 {
@@ -356,12 +326,12 @@ func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
 
 	cur, err := s.scheduleFull(r.Context(), body.ID)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusBadRequest, err)
 		return
 	}
 	known, err := readRoomDetails()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	have := map[int]bool{}
@@ -397,9 +367,9 @@ func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	answered, err := s.sendTimerIf(ctx, timerModify, encodeTimerInfo(cur), sameRecord(body.ID, body.CreateTime))
+	success, answered, err := s.sendTimerIf(ctx, timerModify, encodeTimerInfo(cur), sameRecord(body.ID, body.CreateTime))
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	// Read back off disk once the robot has had time to rewrite the file. The
@@ -413,8 +383,11 @@ func (s *server) handleScheduleRooms(w http.ResponseWriter, r *http.Request) {
 		after = nil
 	}
 	reply := map[string]any{"ok": true, "bus": "local", "schedule": after}
+	// Not an error: whether open and close have a nonzero ok code is unchecked.
 	if !answered {
 		reply["warning"] = "sent, but no answer from the robot was seen"
+	} else if !success {
+		reply["warning"] = "the robot answered with a nonzero result"
 	}
 	writeJSON(w, http.StatusOK, reply)
 }
@@ -580,7 +553,7 @@ func parseTimerCustom(b []byte, s *ScheduleFull) {
 		case f.Num == 2 && f.Wire == 2:
 			s.SmartMode = enumOf(f.Data) != 0
 		case f.Num == 3 && f.Wire == 2: // Room
-			r := ScheduleRoom{CleanTimes: 1}
+			r := ScheduleRoom{RoomParams: RoomParams{CleanTimes: 1}}
 			for _, g := range pb.ParseFields(f.Data) {
 				switch {
 				case g.Num == 1 && g.Wire == 0:
@@ -612,4 +585,38 @@ func parseTimerCustom(b []byte, s *ScheduleFull) {
 		}
 	}
 	sort.Slice(s.Rooms, func(i, j int) bool { return s.Rooms[i].Order < s.Rooms[j].Order })
+}
+
+// disarmStrays deletes the timers stray schedule files armed at boot. It runs
+// before HTTP, HA and the extensions start, so no ADD can take an id while it
+// works. It returns what may still fire in this boot.
+func (s *server) disarmStrays(strays []strayTimer) strayArmed {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	del := func(ctx context.Context, id uint64) (bool, bool, error) {
+		return s.sendTimerIf(ctx, timerDelete, timerByID(id), func() error {
+			live, err := slotScheduleIDs()
+			if err != nil {
+				return err
+			}
+			if live[int(id)] {
+				return errSlotTaken
+			}
+			return nil
+		})
+	}
+	res := disarmStrayTimers(ctx, strays, del)
+	if len(res.Disarmed) > 0 {
+		log.Printf("schedule: disarmed stray timer id(s) %v", res.Disarmed)
+	}
+	if len(res.Kept) > 0 {
+		log.Printf("schedule: stray id(s) %v share a live slot id, armed until the next reboot", res.Kept)
+	}
+	if len(res.Unconfirmed) > 0 {
+		log.Printf("schedule: DELETE sent for stray id(s) %v, no answer, armed until the next reboot if it did not land", res.Unconfirmed)
+	}
+	if res.Err != nil {
+		log.Printf("schedule: disarm strays: %v", res.Err)
+	}
+	return armedAfter(strays, res, true)
 }

@@ -261,12 +261,12 @@ func roomIDsPresent(img image.Image) []int {
 func (s *server) handleValetudoMap(w http.ResponseWriter, r *http.Request) {
 	meta, err := readMapMeta()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	doc, err := s.buildValetudoMap(meta)
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, doc)

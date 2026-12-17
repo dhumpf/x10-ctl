@@ -109,9 +109,8 @@ func buildAddRecord(req scheduleAddRequest, view *RoomsView, now time.Time, user
 			return nil, fmt.Errorf("room %d listed twice", id)
 		}
 		seen[id] = true
-		rooms = append(rooms, ScheduleRoom{
-			ID: id, Order: i, CleanType: ct, Fan: fan, MopWater: mop, CleanTimes: 1,
-		})
+		rooms = append(rooms, ScheduleRoom{ID: id, Order: i,
+			RoomParams: RoomParams{CleanType: ct, Fan: fan, MopWater: mop, CleanTimes: 1}})
 	}
 
 	enabled := true
@@ -207,10 +206,14 @@ var errMDSEmpty = errors.New("no record yet")
 // snapshotReply reads the newest reply before a send. A torn read is retried.
 // A channel that does not exist yet is empty. Any other failure leaves the
 // snapshot unknown: an ADD is then not sent, other methods go out unconfirmed.
-func snapshotReply(read func() ([]byte, error)) ([]byte, error) {
+func snapshotReply(ctx context.Context, read func() ([]byte, error)) ([]byte, error) {
 	b, err := read()
 	for i := 0; err != nil && i < 3; i++ {
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
 		b, err = read()
 	}
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errMDSEmpty) {
@@ -223,8 +226,8 @@ func snapshotReply(read func() ([]byte, error)) ([]byte, error) {
 // the reply to its own seq lands, at most 2 s. That narrows, but cannot close,
 // the window for a late reply to push an ADD refusal off the channel: after
 // 2 s the slot goes back with the reply still outstanding. answered reports
-// whether the robot replied in time.
-func (s *server) sendTimer(ctx context.Context, method uint64, payload []byte) (answered bool, err error) {
+// whether the robot replied in time, success whether it accepted.
+func (s *server) sendTimer(ctx context.Context, method uint64, payload []byte) (success, answered bool, err error) {
 	return s.sendTimerIf(ctx, method, payload, nil)
 }
 
@@ -232,22 +235,28 @@ func (s *server) sendTimer(ctx context.Context, method uint64, payload []byte) (
 // the send. A check error stops the send and is returned. With the reply
 // channel unreadable the request still goes out, unanswered: a broken reply
 // side must not block a delete or a disable.
-func (s *server) sendTimerIf(ctx context.Context, method uint64, payload []byte, check func() error) (answered bool, err error) {
+func (s *server) sendTimerIf(ctx context.Context, method uint64, payload []byte, check func() error) (success, answered bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, false, err
+	}
 	release, err := s.timerSlot(ctx)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer release()
 	if check != nil {
 		if err := check(); err != nil {
-			return false, err
+			return false, false, err
 		}
 	}
 	read := func() ([]byte, error) { return mdsNewest(mdsTimerResponse) }
-	before, snapErr := snapshotReply(read)
+	before, snapErr := snapshotReply(ctx, read)
+	if err := ctx.Err(); err != nil {
+		return false, false, err
+	}
 	seq := s.nextSeq()
 	if err := s.local.Timer(ctx, method, seq, payload); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if snapErr != nil {
 		// Hold the slot as long as an answered send would, so a late reply
@@ -257,10 +266,10 @@ func (s *server) sendTimerIf(ctx context.Context, method uint64, payload []byte,
 		case <-ctx.Done():
 		case <-time.After(2 * time.Second):
 		}
-		return false, nil
+		return false, false, nil
 	}
-	_, answered = awaitTimerResult(ctx, read, before, seq, 2*time.Second)
-	return answered, nil
+	success, answered = awaitTimerResult(ctx, read, before, seq, 2*time.Second)
+	return success, answered, nil
 }
 
 // errScheduleReplaced is an edit for a record that is no longer the one the
@@ -291,14 +300,8 @@ func (s *server) sendAdd(ctx context.Context, rec *ScheduleFull) (success, answe
 		return false, false, err
 	}
 	defer release()
-	// Under the slot, make this record's create_time unique. Two adds in the
-	// same millisecond would otherwise share it, and addedID could then name
-	// the wrong new slot.
-	rec.CreateTime = bumpCreateTime(s.lastAddCT, rec.CreateTime)
-	rec.RenewTime = rec.CreateTime
-	s.lastAddCT = rec.CreateTime
 	read := func() ([]byte, error) { return mdsNewest(mdsTimerResponse) }
-	before, err := snapshotReply(read)
+	before, err := snapshotReply(ctx, read)
 	if err != nil {
 		return false, false, fmt.Errorf("not sent, reply channel unreadable: %w", err)
 	}
@@ -313,7 +316,7 @@ func (s *server) sendAdd(ctx context.Context, rec *ScheduleFull) (success, answe
 func (s *server) scheduleAdd(w http.ResponseWriter, r *http.Request, req scheduleAddRequest) {
 	view, err := readRoomDetails()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	user := ""
@@ -322,7 +325,7 @@ func (s *server) scheduleAdd(w http.ResponseWriter, r *http.Request, req schedul
 	}
 	rec, err := buildAddRecord(req, view, time.Now(), user)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusBadRequest, err)
 		return
 	}
 
@@ -338,7 +341,7 @@ func (s *server) scheduleAdd(w http.ResponseWriter, r *http.Request, req schedul
 	}
 	ok, answered, err := s.sendAdd(ctx, rec)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	if answered && !ok {
@@ -367,27 +370,13 @@ func (s *server) scheduleAdd(w http.ResponseWriter, r *http.Request, req schedul
 	writeJSON(w, http.StatusOK, out)
 }
 
-// addedID finds the record an ADD created: a slot id not in had whose
-// create_time is the one this ADD sent. The robot keeps our create_time, so it
-// names the record even when another ADD shares the time and days. With no
-// create_time to match, the caller keeps its warning rather than guess.
+// addedID finds the record an ADD created: a slot id not in had, at rec's
+// time and days. The robot picks the id, so this is the only way to name it.
 func addedID(had map[int]bool, sch []Schedule, rec *ScheduleFull) (int, bool) {
-	if rec.CreateTime == 0 {
-		return 0, false
-	}
 	for _, sc := range sch {
-		if !had[sc.ID] && sc.CreateTime == rec.CreateTime {
+		if !had[sc.ID] && sc.Hour == rec.Hour && sc.Minute == rec.Minute && sc.WeekBits == rec.WeekBits {
 			return sc.ID, true
 		}
 	}
 	return 0, false
-}
-
-// bumpCreateTime keeps create_time strictly increasing across adds, so two in
-// the same millisecond never share one. Called under the timer slot.
-func bumpCreateTime(last, want uint64) uint64 {
-	if want <= last {
-		return last + 1
-	}
-	return want
 }

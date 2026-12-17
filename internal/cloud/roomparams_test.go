@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"encoding/hex"
+	"github.com/dhumpf/x10-ctl/internal/pb"
 	"strings"
 	"testing"
 )
@@ -81,5 +82,44 @@ func TestWaterAndIntensityFields(t *testing.T) {
 		if !strings.Contains(h, tc.wantIntensity) {
 			t.Errorf("intensity %d: want %s in %s", tc.intensity, tc.wantIntensity, h)
 		}
+	}
+}
+
+// f10 is a RoomsCustom. Its f1 is custom_enable, f2 the room order and f4
+// smart_mode_sw. Sending them empty switched per-room off, cleared the order
+// and turned smart mode off on every room clean. Absent leaves them alone.
+func TestRoomParamsLeavesSwitchesAlone(t *testing.T) {
+	body := roomParamsDP(77, []RoomParam{{ID: 2}, {ID: 4}}, 1)
+	var f10 []byte
+	for _, f := range pb.ParseFields(body) {
+		if f.Num == 10 {
+			f10 = f.Data
+		}
+	}
+	if f10 == nil {
+		t.Fatal("no f10")
+	}
+	n := 0
+	for _, f := range pb.ParseFields(f10) {
+		if f.Num != 3 {
+			t.Errorf("f10 carries field %d, want only f3 room entries", f.Num)
+		}
+		n++
+	}
+	if n != 2 {
+		t.Errorf("want 2 room entries, got %d", n)
+	}
+}
+
+// MopMode is {level = 1, corner_clean = 2}. A stored corner_clean has to go
+// back out, or the clean resets it.
+func TestRoomParamsCornerClean(t *testing.T) {
+	h := hex.EncodeToString(roomParamsDP(77, []RoomParam{{ID: 2, Water: 1, CornerClean: 1}}, 1))
+	if !strings.Contains(h, "1a0408011001") {
+		t.Errorf("want mop_mode {level 1, corner 1} = 1a0408011001 in %s", h)
+	}
+	h = hex.EncodeToString(roomParamsDP(77, []RoomParam{{ID: 2, CornerClean: 1}}, 1))
+	if !strings.Contains(h, "1a021001") {
+		t.Errorf("want mop_mode {corner 1} = 1a021001 in %s", h)
 	}
 }

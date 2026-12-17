@@ -204,7 +204,7 @@ func (s *server) handleDust(w http.ResponseWriter, r *http.Request) {
 	respond := func(extra map[string]any) {
 		cur, err := readDustSettings()
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		out := map[string]any{
@@ -262,7 +262,7 @@ func (s *server) handleDust(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		if body.Legacy != nil {
 			if err := s.local.SetCollectDustLegacy(ctx, *body.Legacy); err != nil {
-				writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+				replyErr(w, http.StatusOK, err)
 				return
 			}
 		}
@@ -297,7 +297,7 @@ func (s *server) handleDust(w http.ResponseWriter, r *http.Request) {
 				err = s.local.SetCollectDust(ctx, on)
 			}
 			if err != nil {
-				writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+				replyErr(w, http.StatusOK, err)
 				return
 			}
 		}

@@ -42,7 +42,6 @@ import (
 	"fmt"
 	"github.com/dhumpf/x10-ctl/internal/dp"
 	"github.com/dhumpf/x10-ctl/internal/pb"
-	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -193,14 +192,15 @@ func (l *Local) StationStatus(ctx context.Context) (StationState, error) {
 // succeeds and `control` always logs "clean processing", so without this the UI
 // reported a cheerful ok for a dock that did nothing at all.
 func (s *server) station(ctx context.Context, action string) (string, error) {
+	lb := s.localBus()
 	// The publish always succeeds and control always logs "clean processing",
 	// so without this the UI reported a cheerful ok for a dock that did nothing.
 	//
 	// A mop dry owns the dock and pre-empts this. Stopping the dry does not
 	// help: `peripherals` re-issues DRY with the remaining duration inside the
 	// same second, observed at 5867 s, and run_status never leaves 4.
-	if action == "dust" && s.local.Available() && !s.noLocalCtl {
-		if st, err := s.local.StationStatus(ctx); err == nil && st.Valid {
+	if action == "dust" && lb.Available() && !s.noLocalCtl {
+		if st, err := lb.StationStatus(ctx); err == nil && st.Valid {
 			if st.Work != 0 {
 				return "", fmt.Errorf("the dock is busy (work %d) - a mop dry holds it for up "+
 					"to two hours and restarts itself if stopped. Empty once it finishes, or "+
@@ -214,19 +214,15 @@ func (s *server) station(ctx context.Context, action string) (string, error) {
 }
 
 func (s *server) stationSend(ctx context.Context, action string) (string, error) {
-	if code, ok := busStationActions[action]; ok && s.local.Available() && !s.noLocalCtl {
-		if err := s.local.StationAction(ctx, code, 0); err == nil {
-			return "local", nil
-		}
-		log.Printf("station %s: local failed, falling back", action)
-	}
-	if _, known := dp.StationActions[action]; !known {
+	lb, cb := s.localBus(), s.cloudBus()
+	code, onBus := busStationActions[action]
+	_, known := dp.StationActions[action]
+	if !onBus && !known {
 		return "", fmt.Errorf("unknown action %q", action)
 	}
-	if !s.cloud.Ready() {
-		return "", fmt.Errorf("%s has no bus encoding yet and mqtt is off", action)
-	}
-	return "mqtt", s.cloud.Station(action)
+	return pickChannel("station "+action,
+		onBus && lb.Available() && !s.noLocalCtl, func() error { return lb.StationAction(ctx, code, 0) },
+		func() bool { return known && cb.Ready() }, func() error { return cb.Station(action) })
 }
 
 // error_code bits, mapped on hardware 2026-08-07 by pulling and filling each
@@ -247,7 +243,7 @@ func (s *server) handleStation(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		st, err := s.local.StationStatus(ctx)
 		if err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -271,7 +267,7 @@ func (s *server) handleStation(w http.ResponseWriter, r *http.Request) {
 
 	if action == "stopdry" {
 		if err := s.local.StopDry(ctx); err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusOK, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": action, "bus": "local"})
@@ -281,7 +277,7 @@ func (s *server) handleStation(w http.ResponseWriter, r *http.Request) {
 	// A duration only means anything for dry, and only on the bus.
 	if code, ok := busStationActions[action]; ok && secs > 0 && s.local.Available() && !s.noLocalCtl {
 		if err := s.local.StationAction(ctx, code, secs); err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+			replyErr(w, http.StatusOK, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -291,7 +287,7 @@ func (s *server) handleStation(w http.ResponseWriter, r *http.Request) {
 	}
 	via, err := s.station(ctx, action)
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		replyErr(w, http.StatusOK, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": action, "bus": via})
