@@ -167,6 +167,24 @@ func Run() {
 
 	s := &server{client: c, disc: d, cloud: cloud, local: local, noLocalCtl: *noLocalCtl, start: time.Now(), addSem: make(chan struct{}, 1)}
 
+	// Before HA, the extensions and HTTP start: nothing else sends a
+	// TimerRequest yet, so no ADD can take a stray's id mid-cleanup.
+	// What an earlier start in this boot left armed is still armed.
+	s.strayArmed = loadArmed()
+	if len(strays) > 0 {
+		var now strayArmed
+		if local.Available() {
+			log.Printf("schedule: disarming %d stray timer(s) before serving", len(strays))
+			now = s.disarmStrays(strays)
+		} else {
+			now = armedAfter(strays, disarmResult{}, false)
+		}
+		s.strayArmed = s.strayArmed.merge(now)
+		if err := saveArmed(s.strayArmed); err != nil {
+			log.Printf("schedule: armed strays not saved: %v", err)
+		}
+	}
+
 	// The lidar needs about a second after power-on before it reports a full
 	// sweep; the camera is streaming within one frame. Both leases are long
 	// enough to survive a page that polls once a second and a user who pauses
@@ -186,9 +204,6 @@ func Run() {
 	if local.Available() {
 		go s.laser.Sweep(stop)
 		go s.camera.Sweep(stop)
-	}
-	if len(strays) > 0 && local.Available() {
-		go s.disarmStrays(strays)
 	}
 
 	if *haOn {

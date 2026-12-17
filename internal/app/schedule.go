@@ -27,6 +27,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -38,7 +39,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // var, not const, so the tests can point them at a temp dir.
@@ -175,15 +175,15 @@ func quarantineStraySchedules(names []string) ([]string, error) {
 	return moved, nil
 }
 
-// quarantineStrays moves every classified stray except the unread ones, whose
-// id is unknown, and logs the result.
+// quarantineStrays moves every classified stray, unread ones included: a file
+// left in scheduleDir is armed again at every boot. An unread file keeps its
+// unknown id, gets no DELETE, and stays readable in scheduleQuarantine.
 func quarantineStrays(strays []strayTimer) {
-	var move, kept []string
+	var move, unread []string
 	for _, st := range strays {
+		move = append(move, st.File)
 		if st.Unread {
-			kept = append(kept, st.File)
-		} else {
-			move = append(move, st.File)
+			unread = append(unread, st.File)
 		}
 	}
 	moved, err := quarantineStraySchedules(move)
@@ -191,12 +191,12 @@ func quarantineStrays(strays []strayTimer) {
 		log.Printf("schedule: quarantine failed: %v", err)
 	}
 	if len(moved) > 0 {
-		log.Printf("schedule: moved %d stray file(s) to %s: %s - armed until the next reboot",
+		log.Printf("schedule: moved %d stray file(s) to %s: %s",
 			len(moved), scheduleQuarantine, strings.Join(moved, ", "))
 	}
-	if len(kept) > 0 {
-		log.Printf("schedule: stray file(s) in %s could not be read, left in place, check by hand: %s",
-			scheduleDir, strings.Join(kept, ", "))
+	if len(unread) > 0 {
+		log.Printf("schedule: stray file(s) %s could not be read, id unknown, no DELETE sent",
+			strings.Join(unread, ", "))
 	}
 }
 
@@ -205,7 +205,7 @@ type strayTimer struct {
 	File string
 	ID   int
 	// ID 0 is a file with no schedule id. Unread is a file that could not be
-	// read, so its id is unknown: it is never moved.
+	// read, so its id is unknown and no DELETE goes out for it.
 	Unread bool
 }
 
@@ -267,10 +267,112 @@ type disarmResult struct {
 	Err                                          error
 }
 
-// addSettling is true for 3 s after an ADD went out at lastAdd (unix ns):
-// its slot file may not be on disk yet, so any id may be the new schedule's.
-func addSettling(lastAdd int64, now time.Time) bool {
-	return lastAdd != 0 && now.Sub(time.Unix(0, lastAdd)) < 3*time.Second
+// strayArmed is what may still fire in this boot after startup cleanup: ids
+// whose DELETE did not land and files whose id is unknown. It is set once,
+// before anything serves, and the next reboot clears it.
+type strayArmed struct {
+	IDs   []int    `json:"ids,omitempty"`
+	Files []string `json:"files,omitempty"`
+}
+
+func (a strayArmed) empty() bool { return len(a.IDs) == 0 && len(a.Files) == 0 }
+
+// merge is the union of a and b, sorted.
+func (a strayArmed) merge(b strayArmed) strayArmed {
+	ids := map[int]bool{}
+	files := map[string]bool{}
+	var out strayArmed
+	for _, id := range append(append([]int{}, a.IDs...), b.IDs...) {
+		if !ids[id] {
+			ids[id] = true
+			out.IDs = append(out.IDs, id)
+		}
+	}
+	for _, f := range append(append([]string{}, a.Files...), b.Files...) {
+		if !files[f] {
+			files[f] = true
+			out.Files = append(out.Files, f)
+		}
+	}
+	sort.Ints(out.IDs)
+	sort.Strings(out.Files)
+	return out
+}
+
+// bootIDPath names the running boot. The kernel draws a new one at every boot,
+// which is when robotapp drops the stray timers.
+var bootIDPath = "/proc/sys/kernel/random/boot_id"
+
+func currentBoot() string {
+	b, err := os.ReadFile(bootIDPath)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// armedFile keeps strayArmed across x10-ctl restarts within one robot boot.
+func armedFile() string { return filepath.Join(scheduleQuarantine, ".x10-ctl-armed.json") }
+
+type armedRecord struct {
+	Boot  string     `json:"boot"`
+	Armed strayArmed `json:"armed"`
+}
+
+// loadArmed is what an earlier start in this boot left armed.
+func loadArmed() strayArmed {
+	boot := currentBoot()
+	b, err := os.ReadFile(armedFile())
+	if boot == "" || err != nil {
+		return strayArmed{}
+	}
+	var r armedRecord
+	if json.Unmarshal(b, &r) != nil || r.Boot != boot {
+		return strayArmed{}
+	}
+	return r.Armed
+}
+
+// saveArmed records a for later starts in this boot. With no boot id there
+// is nothing to tie it to, so nothing is written.
+func saveArmed(a strayArmed) error {
+	boot := currentBoot()
+	if boot == "" {
+		return nil
+	}
+	b, err := json.Marshal(armedRecord{Boot: boot, Armed: a})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(scheduleQuarantine, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(armedFile(), b, 0o600)
+}
+
+// armedAfter lists what disarm left armed. With no robot bus, every id is.
+func armedAfter(strays []strayTimer, res disarmResult, onRobot bool) strayArmed {
+	var a strayArmed
+	if onRobot {
+		for _, ids := range [][]int{res.Kept, res.Unconfirmed, res.Refused, res.Failed} {
+			a.IDs = append(a.IDs, ids...)
+		}
+	}
+	seen := map[int]bool{}
+	for _, id := range a.IDs {
+		seen[id] = true
+	}
+	for _, st := range strays {
+		switch {
+		case st.Unread:
+			a.Files = append(a.Files, st.File)
+		case !onRobot && st.ID > 0 && !seen[st.ID]:
+			seen[st.ID] = true
+			a.IDs = append(a.IDs, st.ID)
+		}
+	}
+	sort.Ints(a.IDs)
+	return a
 }
 
 // errSlotTaken is a stray id that a slot holds by the time its DELETE goes out.
@@ -344,11 +446,21 @@ func (s *server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 		// labels for the new-schedule form; index is the wire value
 		"names": map[string]any{"clean_type": typeNames, "fan": suctionNames, "mop_water": mopNames},
 	}
+	var warn []string
 	if strays, err := strayScheduleFiles(); err == nil && len(strays) > 0 {
 		out["strays"] = strays
-		out["warning"] = fmt.Sprintf(
+		warn = append(warn, fmt.Sprintf(
 			"%d stray file(s) in %s are armed as extra timers until the next reboot",
-			len(strays), scheduleDir)
+			len(strays), scheduleDir))
+	}
+	if !s.strayArmed.empty() {
+		out["stray_armed"] = s.strayArmed
+		warn = append(warn, fmt.Sprintf(
+			"stray timer(s) moved at startup may still fire until the next reboot: ids %v, unread files %v",
+			s.strayArmed.IDs, s.strayArmed.Files))
+	}
+	if len(warn) > 0 {
+		out["warning"] = strings.Join(warn, ". ")
 	}
 	writeJSON(w, http.StatusOK, out)
 }

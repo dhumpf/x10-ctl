@@ -60,6 +60,7 @@
          background:var(--card);border:1px solid var(--line);border-radius:10px;
          padding:10px 16px;font-size:.9rem;opacity:0;transition:.2s;pointer-events:none;
          box-shadow:0 6px 24px rgba(0,0,0,.25);max-width:90vw}
+  #schWarn{color:var(--bad)}
   #toast.show{opacity:1} #toast.ok{border-color:var(--ok)} #toast.bad{border-color:var(--bad)}
   .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--bad);
        margin-right:7px;vertical-align:middle}

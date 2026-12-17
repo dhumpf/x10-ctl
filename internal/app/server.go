@@ -40,9 +40,11 @@ type server struct {
 	// depend on a broker client existing just to get a number.
 	seq    atomic.Uint64
 	addSem chan struct{} // one TimerRequest in flight, see timerSlot
-	// lastAdd is when the last ADD went out (unix ns). Its slot file lands a
-	// moment after the reply, so the stray cleanup waits that out.
-	lastAdd atomic.Int64
+	// strayArmed is set once at startup, before anything serves. See disarmStrays.
+	strayArmed strayArmed
+	// roomMu makes x10-ctl one writer of rooms_param.yaml: each map edit holds
+	// it through its readback, and a room clean while it reads and sends DP 170.
+	roomMu sync.Mutex
 
 	// Clean type in force before hand-driving forced SWEEP_ONLY, so leaving
 	// manual mode does not reconfigure the next scheduled clean.

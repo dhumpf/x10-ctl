@@ -302,7 +302,7 @@ function loadMap(){
 
 // --- schedules
 const DAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
-// schToast shows a timer reply: the error, else any warning, else label.
+// schToast shows an edit reply: the error, else any warning, else label.
 function schToast(j,label){
   const warn=[j.warning,j.readback_error].filter(Boolean).join('. ');
   if(!j.ok) toast(j.error||'failed','bad');
@@ -329,6 +329,8 @@ function drawSchedules(){
     const list=document.getElementById('schList'); list.innerHTML='';
     const all=j.schedules||[];
     set('schCount', all.length+' configured');
+    const warn=document.getElementById('schWarn');
+    warn.textContent=j.warning||''; warn.hidden=!j.warning;
     drawNewSchedule(j.names||{});
     all.forEach(s=>{
       const d=document.createElement('div'); d.className='sched';
@@ -872,7 +874,7 @@ function loadRoomSettings(){
         fetch('/api/roomrename',{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({id:+el.dataset.room,name:name})})
           .then(r=>r.json())
-          .then(j=>{ toast(j.ok?'renamed':(j.error||'failed')); loadRoomSettings(); })
+          .then(j=>{ schToast(j,'renamed'); loadRoomSettings(); })
           .catch(()=>toast('error'));
       };
       el.onkeydown=e=>{ if(e.key==='Enter') el.blur(); };
@@ -923,7 +925,7 @@ document.getElementById('roomSetSave').onclick=()=>{
     body:JSON.stringify({rooms:Object.values(by),
       custom_enable:document.getElementById('roomCustom').checked})})
     .then(r=>r.json())
-    .then(j=>{ toast(j.ok?'room settings saved':(j.error||'failed')); loadRoomSettings(); })
+    .then(j=>{ schToast(j,'room settings saved'); loadRoomSettings(); })
     .catch(()=>toast('error'))
     .finally(()=>{ btn.disabled=false; });
 };

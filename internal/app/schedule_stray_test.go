@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // A backup copy left in the schedule dir is not inert. robotapp loads every
@@ -254,9 +254,9 @@ func TestTimerByIDIsDeleteFrame(t *testing.T) {
 	}
 }
 
-// A stray that cannot be read has an unknown id. It is reported, never sent a
-// DELETE, and never moved, so a later start can read and disarm it.
-func TestUnreadStrayIsKept(t *testing.T) {
+// An unread stray has an unknown id: no DELETE, but it still moves, because a
+// file left in scheduleDir is armed again at every boot.
+func TestUnreadStrayMovesWithoutDelete(t *testing.T) {
 	scheduleFixture(t, map[string]string{"schedule_clean_1.yaml": slot1, "x.bak": strayJuly})
 	if err := os.Chmod(filepath.Join(scheduleDir, "x.bak"), 0); err != nil {
 		t.Fatal(err)
@@ -274,8 +274,11 @@ func TestUnreadStrayIsKept(t *testing.T) {
 		t.Fatalf("DELETE sent for an unknown id: %v", sent)
 	}
 	quarantineStrays(strays)
-	if _, err := os.Lstat(filepath.Join(scheduleDir, "x.bak")); err != nil {
-		t.Fatalf("unread stray moved: %v", err)
+	if _, err := os.Lstat(filepath.Join(scheduleDir, "x.bak")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("unread stray left in the boot input: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(scheduleQuarantine, "x.bak")); err != nil {
+		t.Fatalf("unread stray not in quarantine: %v", err)
 	}
 }
 
@@ -302,16 +305,48 @@ func TestSendTimerIfCheckStopsTheSend(t *testing.T) {
 	}
 }
 
-// Right after an ADD its slot file may not exist yet, so the cleanup waits.
-func TestAddSettling(t *testing.T) {
-	now := time.Now()
-	if addSettling(0, now) {
-		t.Error("no ADD yet, nothing to wait for")
+// What startup cleanup could not disarm is reported: every id but a confirmed
+// DELETE, and every unread file. Off the robot nothing was sent, so all ids are.
+func TestArmedAfterListsWhatMayStillFire(t *testing.T) {
+	strays := []strayTimer{{File: "a.bak", ID: 3}, {File: "b.bak", ID: 4},
+		{File: "c.bak", ID: 5}, {File: "x.bak", Unread: true}, {File: "n.bak"}}
+	res := disarmResult{Disarmed: []int{3}, Unconfirmed: []int{5}, Kept: []int{4}}
+	got := armedAfter(strays, res, true)
+	if fmt.Sprint(got.IDs) != "[4 5]" || fmt.Sprint(got.Files) != "[x.bak]" {
+		t.Fatalf("on robot: got %+v", got)
 	}
-	if !addSettling(now.Add(-time.Second).UnixNano(), now) {
-		t.Error("ADD 1 s ago: must wait")
+	got = armedAfter(strays, disarmResult{}, false)
+	if fmt.Sprint(got.IDs) != "[3 4 5]" || fmt.Sprint(got.Files) != "[x.bak]" {
+		t.Fatalf("off robot: got %+v", got)
 	}
-	if addSettling(now.Add(-5*time.Second).UnixNano(), now) {
-		t.Error("ADD 5 s ago: settled")
+	if !armedAfter(strays[:1], disarmResult{Disarmed: []int{3}}, true).empty() {
+		t.Fatal("a confirmed DELETE leaves nothing armed")
+	}
+}
+
+// What a start leaves armed survives an x10-ctl restart in the same boot and
+// is dropped once the robot reboots, which is when robotapp drops the timers.
+func TestArmedSurvivesARestartNotAReboot(t *testing.T) {
+	scheduleFixture(t, map[string]string{"schedule_clean_1.yaml": slot1})
+	boot := filepath.Join(t.TempDir(), "boot_id")
+	old := bootIDPath
+	bootIDPath = boot
+	t.Cleanup(func() { bootIDPath = old })
+	if err := os.WriteFile(boot, []byte("aaaa\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first := strayArmed{IDs: []int{4}, Files: []string{"x.bak"}}
+	if err := saveArmed(first); err != nil {
+		t.Fatal(err)
+	}
+	got := loadArmed().merge(strayArmed{IDs: []int{2, 4}})
+	if fmt.Sprint(got.IDs) != "[2 4]" || fmt.Sprint(got.Files) != "[x.bak]" {
+		t.Fatalf("same boot: got %+v", got)
+	}
+	if err := os.WriteFile(boot, []byte("bbbb\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a := loadArmed(); !a.empty() {
+		t.Fatalf("after a reboot: got %+v", a)
 	}
 }

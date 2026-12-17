@@ -54,6 +54,91 @@ func awaitRewrite(ctx context.Context, path string, before fileStamp, max time.D
 	}
 }
 
+// settleView waits for the rewrite, then reads the rooms back until applied
+// accepts them or max runs out. Another writer's rewrite can end awaitRewrite
+// early, so the values are checked, not the stamp. verified is false when the
+// readback never showed them.
+func settleView(ctx context.Context, path string, before fileStamp, max time.Duration,
+	read func() (*RoomsView, error), applied func(*RoomsView) bool) (view *RoomsView, verified bool) {
+	deadline := time.Now().Add(max)
+	awaitRewrite(ctx, path, before, max)
+	for {
+		view, _ = read()
+		if view != nil && applied(view) {
+			return view, true
+		}
+		if time.Now().After(deadline) {
+			return view, false
+		}
+		select {
+		case <-ctx.Done():
+			return view, false
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// editSettle caps the readback after a map edit. A verified edit returns as
+// soon as the values show. The lock is held throughout, so a room clean does
+// not read the file before a slow rewrite lands.
+const editSettle = 3 * time.Second
+
+// unverifiedWarning goes in an edit reply the readback did not confirm.
+const unverifiedWarning = "the robot acknowledged the edit, but the readback does not show it yet"
+
+// editReply is the reply to an acknowledged map edit.
+func editReply(view *RoomsView, verified bool) map[string]any {
+	out := map[string]any{"ok": true, "bus": "local", "view": view}
+	if !verified {
+		out["warning"] = unverifiedWarning
+	}
+	return out
+}
+
+// paramsApplied reports whether view shows the requested per-room values and
+// switches. Only the range-checked fields are compared.
+func paramsApplied(want []RoomDetail, enable, smart *bool) func(*RoomsView) bool {
+	return func(v *RoomsView) bool {
+		if enable != nil && v.CustomEnable != *enable {
+			return false
+		}
+		if smart != nil && v.SmartMode != *smart {
+			return false
+		}
+		got := map[int]*RoomParams{}
+		for _, r := range v.Rooms {
+			got[r.ID] = r.Params
+		}
+		for _, w := range want {
+			if w.Params == nil {
+				continue
+			}
+			g := got[w.ID]
+			if g == nil || g.CleanType != w.Params.CleanType || g.Fan != w.Params.Fan ||
+				g.MopWater != w.Params.MopWater || g.CleanExtent != w.Params.CleanExtent {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// namesApplied reports whether view shows every requested room name.
+func namesApplied(want []RoomDetail) func(*RoomsView) bool {
+	return func(v *RoomsView) bool {
+		got := map[int]string{}
+		for _, r := range v.Rooms {
+			got[r.ID] = r.Name
+		}
+		for _, w := range want {
+			if w.ID > 0 && w.Name != "" && got[w.ID] != w.Name {
+				return false
+			}
+		}
+		return true
+	}
+}
+
 // roomsParamPath is the current map's rooms_param.yaml, or "" with no map.
 func roomsParamPath() string {
 	meta, err := readMapMeta()

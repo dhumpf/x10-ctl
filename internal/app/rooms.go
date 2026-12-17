@@ -244,6 +244,10 @@ func cleanParamsForMap(mapID, liveID uint64, liveKnown bool, rooms []int, stored
 // The run's own repeat count goes only in the start command: DP 170 persists,
 // so a count sent here would become the room's default.
 func (s *server) sendRoomCleanParams(mapID uint64, rooms []int) {
+	// No map edit of ours is sent between the read and the send. DP 170 goes
+	// over MQTT and edits over mds, so the robot's own order is not ours to set.
+	s.roomMu.Lock()
+	defer s.roomMu.Unlock()
 	stored, err := readRoomDetails()
 	if err != nil {
 		stored = nil

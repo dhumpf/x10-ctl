@@ -587,15 +587,14 @@ func parseTimerCustom(b []byte, s *ScheduleFull) {
 	sort.Slice(s.Rooms, func(i, j int) bool { return s.Rooms[i].Order < s.Rooms[j].Order })
 }
 
-// disarmStrays deletes the timers stray schedule files armed at boot.
-func (s *server) disarmStrays(strays []strayTimer) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+// disarmStrays deletes the timers stray schedule files armed at boot. It runs
+// before HTTP, HA and the extensions start, so no ADD can take an id while it
+// works. It returns what may still fire in this boot.
+func (s *server) disarmStrays(strays []strayTimer) strayArmed {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	del := func(ctx context.Context, id uint64) (bool, bool, error) {
 		return s.sendTimerIf(ctx, timerDelete, timerByID(id), func() error {
-			if addSettling(s.lastAdd.Load(), time.Now()) {
-				return errSlotTaken
-			}
 			live, err := slotScheduleIDs()
 			if err != nil {
 				return err
@@ -619,4 +618,5 @@ func (s *server) disarmStrays(strays []strayTimer) {
 	if res.Err != nil {
 		log.Printf("schedule: disarm strays: %v", res.Err)
 	}
+	return armedAfter(strays, res, true)
 }

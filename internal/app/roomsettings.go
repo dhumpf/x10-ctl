@@ -399,6 +399,8 @@ func (s *server) handleRoomSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	s.roomMu.Lock()
+	defer s.roomMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	mapID := 0
@@ -413,9 +415,9 @@ func (s *server) handleRoomSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The robot rewrites rooms_param.yaml after it replies.
-	awaitRewrite(ctx, rp, before, 900*time.Millisecond)
-	view, _ := readRoomDetails()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bus": "local", "view": view})
+	view, ok := settleView(ctx, rp, before, editSettle, readRoomDetails,
+		paramsApplied(body.Rooms, body.CustomEnable, body.SmartMode))
+	writeJSON(w, http.StatusOK, editReply(view, ok))
 }
 
 // RenameRoom sets a room's name.
@@ -475,6 +477,8 @@ func (s *server) handleRoomRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.roomMu.Lock()
+	defer s.roomMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	mapID := 0
@@ -487,9 +491,9 @@ func (s *server) handleRoomRename(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, http.StatusOK, err)
 		return
 	}
-	awaitRewrite(ctx, rp, before, 900*time.Millisecond)
-	view, _ := readRoomDetails()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bus": "local", "view": view})
+	view, ok := settleView(ctx, rp, before, editSettle, readRoomDetails,
+		namesApplied([]RoomDetail{{ID: body.ID, Name: body.Name}}))
+	writeJSON(w, http.StatusOK, editReply(view, ok))
 }
 
 // BatchRename replaces the room name list in one edit.
@@ -523,6 +527,8 @@ func (s *server) handleRoomsBatch(w http.ResponseWriter, r *http.Request) {
 	if !postJSON(w, r, &body) {
 		return
 	}
+	s.roomMu.Lock()
+	defer s.roomMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	mapID := 0
@@ -535,9 +541,8 @@ func (s *server) handleRoomsBatch(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, http.StatusOK, err)
 		return
 	}
-	awaitRewrite(ctx, rp, before, 900*time.Millisecond)
-	view, _ := readRoomDetails()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "bus": "local", "view": view})
+	view, ok := settleView(ctx, rp, before, editSettle, readRoomDetails, namesApplied(body.Rooms))
+	writeJSON(w, http.StatusOK, editReply(view, ok))
 }
 
 // MergeRooms merges two or more adjacent rooms into one.
@@ -598,6 +603,8 @@ func (s *server) handleRoomsMerge(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	s.roomMu.Lock()
+	defer s.roomMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	if err := s.local.MergeRooms(ctx, s.nextSeq(), known.MapID, body.Rooms); err != nil {
@@ -658,6 +665,8 @@ func (s *server) handleMapRevert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.roomMu.Lock()
+	defer s.roomMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	mapID := 0
@@ -731,6 +740,8 @@ func (s *server) handleRoomDivide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.roomMu.Lock()
+	defer s.roomMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 	if err := s.local.DivideRoom(ctx, s.nextSeq(), known.MapID, body.Room, body.Points); err != nil {

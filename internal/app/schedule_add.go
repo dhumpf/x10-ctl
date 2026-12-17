@@ -306,7 +306,6 @@ func (s *server) sendAdd(ctx context.Context, rec *ScheduleFull) (success, answe
 		return false, false, fmt.Errorf("not sent, reply channel unreadable: %w", err)
 	}
 	seq := s.nextSeq()
-	s.lastAdd.Store(time.Now().UnixNano())
 	if err := s.local.Timer(ctx, timerAdd, seq, encodeTimerInfo(rec)); err != nil {
 		return false, false, err
 	}
