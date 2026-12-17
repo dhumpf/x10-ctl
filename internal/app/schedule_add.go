@@ -291,6 +291,12 @@ func (s *server) sendAdd(ctx context.Context, rec *ScheduleFull) (success, answe
 		return false, false, err
 	}
 	defer release()
+	// Under the slot, make this record's create_time unique. Two adds in the
+	// same millisecond would otherwise share it, and addedID could then name
+	// the wrong new slot.
+	rec.CreateTime = bumpCreateTime(s.lastAddCT, rec.CreateTime)
+	rec.RenewTime = rec.CreateTime
+	s.lastAddCT = rec.CreateTime
 	read := func() ([]byte, error) { return mdsNewest(mdsTimerResponse) }
 	before, err := snapshotReply(read)
 	if err != nil {
@@ -361,13 +367,27 @@ func (s *server) scheduleAdd(w http.ResponseWriter, r *http.Request, req schedul
 	writeJSON(w, http.StatusOK, out)
 }
 
-// addedID finds the record an ADD created: a slot id not in had, at rec's
-// time and days. The robot picks the id, so this is the only way to name it.
+// addedID finds the record an ADD created: a slot id not in had whose
+// create_time is the one this ADD sent. The robot keeps our create_time, so it
+// names the record even when another ADD shares the time and days. With no
+// create_time to match, the caller keeps its warning rather than guess.
 func addedID(had map[int]bool, sch []Schedule, rec *ScheduleFull) (int, bool) {
+	if rec.CreateTime == 0 {
+		return 0, false
+	}
 	for _, sc := range sch {
-		if !had[sc.ID] && sc.Hour == rec.Hour && sc.Minute == rec.Minute && sc.WeekBits == rec.WeekBits {
+		if !had[sc.ID] && sc.CreateTime == rec.CreateTime {
 			return sc.ID, true
 		}
 	}
 	return 0, false
+}
+
+// bumpCreateTime keeps create_time strictly increasing across adds, so two in
+// the same millisecond never share one. Called under the timer slot.
+func bumpCreateTime(last, want uint64) uint64 {
+	if want <= last {
+		return last + 1
+	}
+	return want
 }

@@ -181,8 +181,9 @@ type server struct {
 
 	// Command sequence. Used to live on Cloud, which made every bus command
 	// depend on a broker client existing just to get a number.
-	seq    atomic.Uint64
-	addSem chan struct{} // one TimerRequest in flight, see timerSlot
+	seq       atomic.Uint64
+	addSem    chan struct{} // one TimerRequest in flight, see timerSlot
+	lastAddCT uint64        // last create_time stamped on an ADD, bumped under addSem so two adds never share one
 
 	// Clean type in force before hand-driving forced SWEEP_ONLY, so leaving
 	// manual mode does not reconfigure the next scheduled clean.

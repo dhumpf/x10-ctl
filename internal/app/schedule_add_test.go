@@ -290,18 +290,40 @@ func TestSameRecordRefusesAReusedSlot(t *testing.T) {
 	}
 }
 
-// An unanswered ADD is matched on disk: a new slot id at the requested time.
+// Two adds in the same millisecond still get distinct create_times.
+func TestBumpCreateTimeStaysUnique(t *testing.T) {
+	cases := []struct{ last, want, out uint64 }{
+		{0, 100, 100},
+		{100, 100, 101},
+		{100, 50, 101},
+		{100, 200, 200},
+	}
+	for _, c := range cases {
+		if got := bumpCreateTime(c.last, c.want); got != c.out {
+			t.Errorf("bumpCreateTime(%d,%d) = %d, want %d", c.last, c.want, got, c.out)
+		}
+	}
+}
+
+// An unanswered ADD is matched on disk by its create_time, not its time slot.
 func TestAddedIDFindsTheNewRecord(t *testing.T) {
-	rec := &ScheduleFull{Hour: 9, Minute: 30, WeekBits: 42}
+	rec := &ScheduleFull{Hour: 9, Minute: 30, WeekBits: 42, CreateTime: 1765000000123}
 	had := map[int]bool{1: true}
-	sch := []Schedule{{ID: 1, Hour: 9, Minute: 30, WeekBits: 42}, {ID: 2, Hour: 9, Minute: 30, WeekBits: 42}}
+	sch := []Schedule{{ID: 1, CreateTime: 1765000000001}, {ID: 2, CreateTime: 1765000000123}}
 	if id, ok := addedID(had, sch, rec); !ok || id != 2 {
 		t.Fatalf("want id 2, got %d %v", id, ok)
 	}
 	if _, ok := addedID(had, sch[:1], rec); ok {
 		t.Fatal("found a new record where there is none")
 	}
-	if _, ok := addedID(had, []Schedule{{ID: 3, Hour: 10, WeekBits: 42}}, rec); ok {
-		t.Fatal("matched a record at another time")
+	// A concurrent ADD at the same time and days, but with its own create_time,
+	// is not mistaken for this one.
+	other := []Schedule{{ID: 3, Hour: 9, Minute: 30, WeekBits: 42, CreateTime: 1765000000999}}
+	if _, ok := addedID(had, other, rec); ok {
+		t.Fatal("matched another ADD's record")
+	}
+	// With no create_time to match, the warning is kept.
+	if _, ok := addedID(had, sch, &ScheduleFull{Hour: 9, Minute: 30, WeekBits: 42}); ok {
+		t.Fatal("matched without a create_time")
 	}
 }

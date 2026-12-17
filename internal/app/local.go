@@ -635,22 +635,16 @@ func (l *Local) Languages(ctx context.Context) (string, error) {
 
 // --- telemetry
 
-// reportsSince returns the raw work status and battery with the time each
-// was last received.
-func (l *Local) reportsSince() (work string, workAt time.Time, b Battery, batAt time.Time) {
+// reportsSince returns the raw work status and battery with the time each was
+// last received, and the publisher seq behind the work state. All of it comes
+// from one lock, so the seq always belongs to the work state read with it.
+func (l *Local) reportsSince() (work string, workAt time.Time, b Battery, batAt time.Time, seq uint64, seqOK bool) {
 	if l == nil {
-		return "", time.Time{}, Battery{}, time.Time{}
+		return "", time.Time{}, Battery{}, time.Time{}, 0, false
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	return l.workState, l.workAt, l.battery, l.seen
-}
-
-// workSeqOf is the publisher seq behind the current work state.
-func (l *Local) workSeqOf() (uint64, bool) {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
-	return l.workSeq, l.workSeqOK
+	return l.workState, l.workAt, l.battery, l.seen, l.workSeq, l.workSeqOK
 }
 
 // statusSeqNow is the seq of the newest status record on the channel, read or
