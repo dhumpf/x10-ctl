@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"testing"
 )
@@ -15,21 +16,40 @@ func TestParseAkosBatteryLine(t *testing.T) {
 	if !ok {
 		t.Fatal("did not find a payload in a real akostopic line")
 	}
-	var b batteryInfo
+	var b struct {
+		Level int `json:"battery_level"`
+		Vol   int `json:"battery_vol"`
+	}
 	if err := json.Unmarshal(raw, &b); err != nil {
 		t.Fatalf("payload is not valid JSON: %v", err)
 	}
-	if b.BatteryLevel != 100 {
-		t.Errorf("battery_level = %d, want 100", b.BatteryLevel)
+	if b.Level != 100 || b.Vol != 16404 {
+		t.Errorf("level %d vol %d, want 100 16404", b.Level, b.Vol)
 	}
-	if b.BatteryVol != 16404 {
-		t.Errorf("battery_vol = %d, want 16404", b.BatteryVol)
+}
+
+// Two records off the live BatteryInfo ring, 2026-12-16. The second is a full
+// battery off the dock: charge state 0 is omitted, not missing.
+func TestDecodeBatteryLiveRecords(t *testing.T) {
+	for _, tc := range []struct {
+		hex        string
+		level, chg int
+	}{
+		{"0a210a0a08bafc3a10b0b3d2d801120d636861737369732d743233323018baf0a2a202106418012001", 100, 1},
+		{"0a210a0a089aa03b10ea95b7a803120d636861737369732d743233323018ecbbd3a3021064", 100, 0},
+	} {
+		rec, _ := hex.DecodeString(tc.hex)
+		b, ok := decodeBattery(rec)
+		if !ok || !b.Valid || b.Level != tc.level || b.ChargeState != tc.chg {
+			t.Errorf("%s: got %+v ok=%v, want level %d charge %d", tc.hex[:16], b, ok, tc.level, tc.chg)
+		}
 	}
-	// akostopic renders proto bools as 0/1. Decoding these as Go bool fails the
-	// whole message, and a skipped message means a battery that never updates -
-	// which is exactly what this test caught.
-	if b.ChargeError != 0 || b.DischargeError != 0 || b.ChargingChipError != 0 {
-		t.Error("fault flags set on a healthy sample")
+}
+
+// A record without a header is not a battery report and must not zero the level.
+func TestDecodeBatteryRejectsHeaderless(t *testing.T) {
+	if _, ok := decodeBattery([]byte{0x10, 0x64}); ok {
+		t.Error("accepted a record with no header")
 	}
 }
 

@@ -32,7 +32,7 @@ const (
 	// Long enough to find the robot, short enough not to be a nuisance.
 	haLocateBeep = 5 * time.Second
 
-	// Each dock read spawns akostopic, so this is deliberately infrequent.
+	// The dock changes slowly: water drains over a clean, not a minute.
 	haStationEvery = 5 * time.Minute
 )
 
@@ -532,26 +532,11 @@ func (h *haBridge) cleanRooms(ctx context.Context, rooms []int) error {
 	return err
 }
 
-// publishStation reads the dock. Each read spawns akostopic, so it runs on its
-// own slow tick rather than with the rest of the state.
+// publishStation reads the dock on its own slow tick.
 func (h *haBridge) publishStation() {
-	// The read is intermittent: akostopic occasionally returns nothing inside
-	// its window, and a miss would leave the entities blank for a whole tick.
-	var st StationState
-	var err error
-	for attempt := 0; attempt < 3; attempt++ {
-		if attempt > 0 {
-			time.Sleep(2 * time.Second)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		st, err = h.srv.local.StationStatus(ctx)
-		cancel()
-		if err == nil && st.Valid {
-			break
-		}
-	}
-	if err != nil || !st.Valid {
-		log.Printf("ha: station: no reading after 3 tries (%v)", err)
+	st, err := h.srv.local.StationStatus(context.Background())
+	if err != nil {
+		log.Printf("ha: station: %v", err)
 		return
 	}
 	h.pub(h.base+"/water_tank", fmt.Sprint(st.WaterPercent))

@@ -38,7 +38,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"github.com/dhumpf/x10-ctl/internal/dp"
 	"github.com/dhumpf/x10-ctl/internal/pb"
@@ -112,76 +111,121 @@ func (l *Local) StopDry(ctx context.Context) error {
 	return l.StationStop(ctx, stationActionDry)
 }
 
-// StationState is node_sensor_msgs/StationStatus, the fields worth acting on.
-// Field names are the bus's own - akostopic renders station_status as JSON, so
-// this unmarshals directly rather than counting protobuf fields.
+// StationState is the dock, read off mds. JSON names follow the akos
+// StationStatus fields node_sensor copies these into.
 type StationState struct {
-	State         int  `json:"state"`
-	ErrorCode     int  `json:"error_code"`
-	ErrorCode1    int  `json:"error_code1"`
-	CleanLevel    int  `json:"clean_level"`
-	DirtyLevel    int  `json:"dirty_level"`
-	Turbidity     int  `json:"turbidity_value"`
-	ChildLock     int  `json:"childlock"`
-	Work          int  `json:"work"`
-	CollectDust   int  `json:"features_collect_dust"`
-	CutHair       int  `json:"features_cut_hair"`
-	StationType   int  `json:"station_type"`
-	WaterLevel    int  `json:"remaining_water_level"`
-	WaterPercent  int  `json:"remaining_water_percent"`
-	ConnectStatus int  `json:"connect_status"`
-	Valid         bool `json:"valid"`
+	State        int  `json:"state"`
+	ErrorCode    int  `json:"error_code"`
+	ErrorCode1   int  `json:"error_code1"`
+	CleanLevel   int  `json:"clean_level"`
+	ChildLock    int  `json:"childlock"`
+	Work         int  `json:"work"`
+	StationType  int  `json:"station_type"`
+	WaterLevel   int  `json:"remaining_water_level"`
+	WaterPercent int  `json:"remaining_water_percent"`
+	Valid        bool `json:"valid"`
 }
 
-// StationStatus reads one sample off the chassis bus.
+// mdsStationStatus is { header = 1; data.station.DeviceStatus status = 2;
+// { station_type = 1 } = 4 }. The status field numbers come from its
+// serializer in liberos-proto.so and node_sensor's copy into the akos struct.
+const (
+	mdsStationStatus = "eros.proto.msg.station.DeviceStatus"
+
+	stationFieldState      = 1
+	stationFieldChildLock  = 2
+	stationFieldCleanLevel = 5
+	stationFieldError      = 6
+	stationFieldWork       = 7
+	stationFieldWater      = 9 // { level = 1; percent = 2 }
+	stationFieldError1     = 10
+)
+
+// StationStatus reads the dock off mds.
 //
-// Single shot rather than a watcher: nothing here needs it continuously, and
-// akostopic has to be started and killed for each read.
+// The station publishes records in pairs about once a second, and only one of
+// each pair carries the water fields. So the newest record decides everything
+// else, and the water comes from the newest record that has it.
 func (l *Local) StationStatus(ctx context.Context) (StationState, error) {
-	var st StationState
 	if !l.Available() {
-		return st, fmt.Errorf("not running on the robot")
+		return StationState{}, fmt.Errorf("not running on the robot")
 	}
-	// The bound belongs to the context, not to a `timeout` in the shell. See
-	// Local.run: the shell version is what leaked a subscriber for 19 hours.
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	out, err := l.run(ctx, akosTopic+" echo /topic/chassis/station_status")
-	if err != nil && len(out) == 0 {
-		return st, fmt.Errorf("station status: %w", err)
+	recs, err := mdsRecent(mdsStationStatus, 4)
+	if err != nil {
+		return StationState{}, err
 	}
-	// The station publishes two interleaved records and only one of them carries
-	// the water fields; the other reports both as 0. Confirmed 2026-08-07 by
-	// sequence number - even seq had level 0, odd seq had 3200, alternating
-	// twice a second with every other field identical. Taking the first line
-	// therefore reported an empty tank half the time, so the water fields are
-	// merged by maximum across the whole capture and the rest come from the
-	// last complete record.
-	var best StationState
-	for _, line := range strings.Split(string(out), "\n") {
-		body, ok := parseAkosJSON(line)
+	return decodeStation(recs)
+}
+
+// decodeStation merges recent records, oldest first: the newest record with a
+// header, and the water from the newest record that carries it.
+func decodeStation(recs [][]byte) (StationState, error) {
+	var st StationState
+	for i := len(recs) - 1; i >= 0; i-- {
+		one, water, ok := stationRecord(recs[i])
 		if !ok {
 			continue
 		}
-		var one StationState
-		if json.Unmarshal(body, &one) != nil {
+		if !st.Valid {
+			st = one
+		}
+		if water {
+			st.WaterLevel, st.WaterPercent = one.WaterLevel, one.WaterPercent
+			break
+		}
+	}
+	if !st.Valid {
+		return st, fmt.Errorf("mds %s: no record with a header", mdsStationStatus)
+	}
+	return st, nil
+}
+
+// stationRecord decodes one record. Proto3 omits zeros, so an absent scalar is
+// zero. water reports whether the record carried the water message at all.
+func stationRecord(rec []byte) (st StationState, water, ok bool) {
+	if _, ok := recordSeq(rec); !ok {
+		return st, false, false
+	}
+	st.Valid = true
+	for _, f := range pb.ParseFields(rec) {
+		if f.Wire != 2 {
 			continue
 		}
-		if one.WaterLevel > best.WaterLevel {
-			best.WaterLevel = one.WaterLevel
+		for _, g := range pb.ParseFields(f.Data) {
+			if f.Num == 4 && g.Num == 1 && g.Wire == 0 {
+				st.StationType = int(g.Val)
+			}
+			if f.Num != 2 || (g.Wire != 0) != (g.Num == stationFieldWater) {
+				continue
+			}
+			v := int(g.Val)
+			switch g.Num {
+			case stationFieldState:
+				st.State = v
+			case stationFieldChildLock:
+				st.ChildLock = v
+			case stationFieldCleanLevel:
+				st.CleanLevel = v
+			case stationFieldError:
+				st.ErrorCode = v
+			case stationFieldWork:
+				st.Work = v
+			case stationFieldError1:
+				st.ErrorCode1 = v
+			case stationFieldWater:
+				water = true
+				for _, w := range pb.ParseFields(g.Data) {
+					switch w.Num {
+					case 1:
+						st.WaterLevel = int(w.Val)
+					case 2:
+						st.WaterPercent = int(w.Val)
+					}
+				}
+			}
 		}
-		if one.WaterPercent > best.WaterPercent {
-			best.WaterPercent = one.WaterPercent
-		}
-		level, percent := best.WaterLevel, best.WaterPercent
-		best = one
-		best.WaterLevel, best.WaterPercent = level, percent
-		best.Valid = true
 	}
-	if !best.Valid {
-		return st, fmt.Errorf("no station status on the bus")
-	}
-	return best, nil
+	return st, water, true
 }
 
 // station runs a dock action, bus first. Shared by the button list and the
